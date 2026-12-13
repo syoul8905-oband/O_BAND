@@ -2178,59 +2178,439 @@ async function adminForceCancel(id, timeRange, name) {
   }
 }
 
-// 10. 세트리스트 로드
+// 10. 팀별 합주곡 선곡 & 투표 + 팀별 PIN 잠금 시스템
+let activeSetlistTeam = null;
+let setlistSortMode = 'votes'; // 'votes' | 'recent'
+let setlistViewMode = 'card';  // 'card' | 'sheet'
+let cachedAllSetlists = [];
+let cachedTeamLocks = {};
+
+function getSetlistTeamList() {
+  const raw = (bookingWindow && bookingWindow.quick_teams)
+    ? bookingWindow.quick_teams
+    : '1팀, 2팀, 3팀, 4팀, 5팀, 6팀';
+  const teams = raw
+    .split(',')
+    .map(t => t.trim())
+    .filter(t => t && t !== '개인연습');
+  return teams.length > 0 ? teams : ['1팀', '2팀', '3팀', '4팀', '5팀', '6팀'];
+}
+
+function getUnlockedTeamsMap() {
+  try {
+    const raw = window.sessionStorage.getItem('oband_unlocked_teams');
+    return raw ? JSON.parse(raw) : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function markTeamUnlockedInSession(team) {
+  const map = getUnlockedTeamsMap();
+  map[team] = true;
+  try {
+    window.sessionStorage.setItem('oband_unlocked_teams', JSON.stringify(map));
+  } catch (e) {}
+}
+
+function isTeamUnlocked(team) {
+  if (!cachedTeamLocks[team]) return true;
+  if (isAdmin) return true;
+  const map = getUnlockedTeamsMap();
+  return Boolean(map[team]);
+}
+
+function getCurrentVoterKey() {
+  const username = (currentUser && currentUser.username) ? currentUser.username : '';
+  return String(username).trim().toLowerCase().replace(/[.#$/\[\]]/g, '_');
+}
+
+function normalizeExternalUrl(url) {
+  const u = String(url || '').trim();
+  if (!u) return '';
+  if (/^https?:\/\//i.test(u)) return u;
+  return 'https://' + u;
+}
+
+function selectSetlistTeam(team) {
+  activeSetlistTeam = team;
+  renderSetlistTeamTabs();
+  renderCurrentTeamSetlist();
+}
+
+function setSetlistSort(mode) {
+  setlistSortMode = mode;
+  const btnV = document.getElementById('btnSortVotes');
+  const btnR = document.getElementById('btnSortRecent');
+  if (btnV) btnV.classList.toggle('active', mode === 'votes');
+  if (btnR) btnR.classList.toggle('active', mode === 'recent');
+  renderCurrentTeamSetlist();
+}
+
+function setSetlistView(mode) {
+  setlistViewMode = mode;
+  const btnC = document.getElementById('btnViewCard');
+  const btnS = document.getElementById('btnViewSheet');
+  if (btnC) btnC.classList.toggle('active', mode === 'card');
+  if (btnS) btnS.classList.toggle('active', mode === 'sheet');
+  renderCurrentTeamSetlist();
+}
+
+function renderSetlistTeamTabs() {
+  const tabsEl = document.getElementById('setlistTeamTabs');
+  if (!tabsEl) return;
+  const teams = getSetlistTeamList();
+  if (!activeSetlistTeam || !teams.includes(activeSetlistTeam)) {
+    activeSetlistTeam = teams[0];
+  }
+
+  const countByTeam = {};
+  cachedAllSetlists.forEach(s => {
+    const t = s.team || '1팀';
+    countByTeam[t] = (countByTeam[t] || 0) + 1;
+  });
+
+  tabsEl.innerHTML = teams.map(team => {
+    const locked = Boolean(cachedTeamLocks[team]);
+    const isActive = team === activeSetlistTeam;
+    const cnt = countByTeam[team] || 0;
+    return `
+      <button type="button" class="setlist-team-pill ${isActive ? 'active' : ''}" onclick="selectSetlistTeam('${escapeHtml(team)}')">
+        <span>${locked ? '🔒' : '🎸'} ${escapeHtml(team)}</span>
+        <span class="team-count-dot">(${cnt})</span>
+      </button>
+    `;
+  }).join('');
+
+  // 상단 PIN 버튼 상태 업데이트
+  const pinBtn = document.getElementById('btnTeamPinLock');
+  const pinIcon = document.getElementById('teamPinBtnIcon');
+  const pinLabel = document.getElementById('teamPinBtnLabel');
+  const isCurLocked = Boolean(cachedTeamLocks[activeSetlistTeam]);
+  if (pinBtn) pinBtn.classList.toggle('is-locked', isCurLocked);
+  if (pinIcon) pinIcon.textContent = isCurLocked ? '🔒' : '🔓';
+  if (pinLabel) pinLabel.textContent = isCurLocked ? 'PIN 잠금됨' : 'PIN 잠금';
+}
+
 async function loadSetlists() {
   const container = document.getElementById('setlistContainer');
+  if (!container) return;
   try {
     let data;
+    let pinRes = { success: true, locks: {} };
     if (window.ObandDB) {
-      data = await window.ObandDB.getSetlists();
+      [data, pinRes] = await Promise.all([
+        window.ObandDB.getSetlists(),
+        window.ObandDB.getTeamPinStatus ? window.ObandDB.getTeamPinStatus() : Promise.resolve({ success: true, locks: {} })
+      ]);
     } else {
       const res = await fetch(`${API_BASE}/api/setlists`);
       data = await res.json();
     }
     if (!data.success) throw new Error(data.message);
 
-    const songs = data.setlists || [];
-    if (songs.length === 0) {
-      container.innerHTML = '<div class="empty-state"><div class="empty-icon">🎵</div><div class="empty-text">등록된 연습곡이 없습니다.</div></div>';
-      return;
-    }
-
-    container.innerHTML = songs.map(s => `
-      <div class="setlist-card">
-        <div class="song-info">
-          <div class="song-title">🎶 ${escapeHtml(s.title)}</div>
-          <div class="song-artist">${escapeHtml(s.artist)}</div>
-          <div class="song-tags">
-            ${s.key_info ? `<span class="tag-pill">Key: ${escapeHtml(s.key_info)}</span>` : ''}
-            ${s.tempo ? `<span class="tag-pill">${escapeHtml(s.tempo)}</span>` : ''}
-            <span class="tag-pill" style="color:var(--accent-cyan);">${escapeHtml(s.status || '연습중')}</span>
-          </div>
-          ${s.memo ? `<div style="font-size:11px; color:var(--text-dim); margin-top:4px;">💡 ${escapeHtml(s.memo)}</div>` : ''}
-        </div>
-        <div class="song-actions">
-          ${s.youtube_url ? `<a href="${s.youtube_url}" target="_blank" class="btn-link">▶ 영상</a>` : ''}
-          ${s.sheet_url ? `<a href="${s.sheet_url}" target="_blank" class="btn-link" style="color:var(--accent-cyan); border-color:rgba(0,223,216,0.3); background:rgba(0,223,216,0.1);">📄 악보</a>` : ''}
-          ${isAdmin ? `<button type="button" class="btn-setlist-del" onclick="deleteSetlistItem(${s.id}, '${escapeHtml(s.title)}')">🗑️ 삭제</button>` : ''}
-        </div>
-      </div>
-    `).join('');
+    cachedAllSetlists = data.setlists || [];
+    cachedTeamLocks = (pinRes && pinRes.locks) ? pinRes.locks : {};
+    renderSetlistTeamTabs();
+    renderCurrentTeamSetlist();
   } catch (err) {
     console.error('곡 로드 실패:', err);
   }
 }
 
+function renderCurrentTeamSetlist() {
+  const container = document.getElementById('setlistContainer');
+  const toolbar = document.getElementById('setlistToolbar');
+  const addBtn = document.getElementById('btnAddSetlistSong');
+  if (!container) return;
+
+  const team = activeSetlistTeam || getSetlistTeamList()[0];
+  const unlocked = isTeamUnlocked(team);
+
+  if (!unlocked) {
+    if (toolbar) toolbar.style.display = 'none';
+    if (addBtn) addBtn.style.display = 'none';
+    container.innerHTML = `
+      <div class="setlist-lock-box">
+        <div class="setlist-lock-icon">🔒</div>
+        <div class="setlist-lock-title">[${escapeHtml(team)}] PIN 잠금 설정됨</div>
+        <div class="setlist-lock-desc">팀 선곡 목록과 투표에 참여하려면<br>4자리 PIN 번호를 입력해 주세요.</div>
+        <form class="setlist-lock-form" onsubmit="submitUnlockTeamPin(event)">
+          <input type="password" inputmode="numeric" maxlength="4" pattern="\\d{4}" id="unlockTeamPinInput" class="setlist-lock-input" placeholder="••••" required autocomplete="off">
+          <button type="submit" class="btn-submit" style="margin:0; padding:10px 14px; width:auto; white-space:nowrap;">해제</button>
+        </form>
+        <div id="unlockTeamPinError" class="setlist-lock-error" style="display:none;"></div>
+      </div>
+    `;
+    return;
+  }
+
+  if (toolbar) toolbar.style.display = 'flex';
+  if (addBtn) addBtn.style.display = '';
+
+  const songs = cachedAllSetlists
+    .filter(s => String(s.team || '1팀') === String(team))
+    .slice();
+
+  if (setlistSortMode === 'votes') {
+    songs.sort((a, b) => (b.vote_count || 0) - (a.vote_count || 0) || Number(a.id) - Number(b.id));
+  } else {
+    songs.sort((a, b) => Number(a.id) - Number(b.id));
+  }
+
+  if (songs.length === 0) {
+    container.innerHTML = `
+      <div class="empty-state">
+        <div class="empty-icon">🎵</div>
+        <div class="empty-text">[${escapeHtml(team)}] 등록된 선곡 후보가 없습니다.<br>상단 <strong>+ 선곡 추가</strong> 버튼으로 첫 곡을 올려보세요!</div>
+      </div>
+    `;
+    return;
+  }
+
+  const myKey = getCurrentVoterKey();
+  const maxVotes = Math.max(...songs.map(s => s.vote_count || 0));
+
+  if (setlistViewMode === 'sheet') {
+    // 시트형 투표 현황표 (첨부 스크린샷 구조 반영)
+    const voterMap = new Map();
+    if (currentUser && currentUser.username) {
+      voterMap.set(myKey, currentUser.display_name || currentUser.username);
+    }
+    songs.forEach(s => {
+      Object.entries(s.votes || {}).forEach(([k, v]) => {
+        if (v && !voterMap.has(k)) {
+          voterMap.set(k, (v && v.name) ? v.name : k);
+        }
+      });
+    });
+    const voterCols = Array.from(voterMap.entries());
+
+    const headVoters = voterCols.map(([k, name]) =>
+      `<th class="col-vote-head">${escapeHtml(name)}${k === myKey ? ' (나)' : ''}</th>`
+    ).join('');
+
+    const rowsHtml = songs.map(s => {
+      const ytUrl = normalizeExternalUrl(s.youtube_url);
+      const sheetUrl = normalizeExternalUrl(s.sheet_url);
+      const votesObj = s.votes || {};
+      const total = s.vote_count || 0;
+      const voterCells = voterCols.map(([k]) => {
+        const hasVoted = Boolean(votesObj[k]);
+        if (k === myKey) {
+          return `<td><button type="button" class="btn-sheet-vote-cell ${hasVoted ? 'voted' : ''}" onclick="toggleVoteSetlist(${s.id})" title="클릭해서 투표 토글">${hasVoted ? '1' : '+'}</button></td>`;
+        }
+        return `<td style="font-weight:800; color:${hasVoted ? '#fca5a5' : 'var(--text-dim)'};">${hasVoted ? '1' : ''}</td>`;
+      }).join('');
+
+      return `
+        <tr>
+          <td class="cell-left" style="font-weight:700;">${escapeHtml(s.artist)}</td>
+          <td class="cell-left" style="font-weight:800; color:var(--text-main);">${escapeHtml(s.title)}</td>
+          <td>${ytUrl ? `<a href="${escapeHtml(ytUrl)}" target="_blank" rel="noopener noreferrer" class="btn-youtube-direct" style="padding:4px 8px; font-size:11px;">▶ 유튜브</a>` : '<span style="color:var(--text-dim);">-</span>'}</td>
+          <td>${escapeHtml(s.nominator || '-')}</td>
+          <td>${sheetUrl ? `<a href="${escapeHtml(sheetUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent-cyan); font-weight:700;">${escapeHtml(s.sheet_status || '있음')}</a>` : escapeHtml(s.sheet_status || '없음')}</td>
+          ${voterCells}
+          <td class="cell-total">${total}</td>
+        </tr>
+      `;
+    }).join('');
+
+    container.innerHTML = `
+      <div class="setlist-table-wrap">
+        <table class="setlist-sheet-table">
+          <thead>
+            <tr class="sheet-banner-row">
+              <th colspan="5" style="background:rgba(255,255,255,0.03); color:var(--text-sub); font-size:11px;">🎸 ${escapeHtml(team)} 선곡 리스트</th>
+              <th colspan="${voterCols.length + 1}" class="vote-guide-banner">투표할 곡의 본인 칸을 눌러 1을 입력해주세요</th>
+            </tr>
+            <tr>
+              <th class="col-info">뮤지션 이름</th>
+              <th class="col-info">곡명</th>
+              <th class="col-info">유튜브 링크</th>
+              <th class="col-info">선곡자</th>
+              <th class="col-info">악보 유무</th>
+              ${headVoters}
+              <th class="col-total-head">합계</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    `;
+    return;
+  }
+
+  // 카드형 뷰 (모바일 360px 최적화)
+  container.innerHTML = songs.map(s => {
+    const ytUrl = normalizeExternalUrl(s.youtube_url);
+    const sheetUrl = normalizeExternalUrl(s.sheet_url);
+    const votesObj = s.votes || {};
+    const votedByMe = Boolean(myKey && votesObj[myKey]);
+    const voteEntries = Object.entries(votesObj).filter(([, v]) => Boolean(v));
+    const total = voteEntries.length;
+    const isTop = maxVotes > 0 && total === maxVotes;
+    const canDelete = isAdmin || (currentUser && s.nominator_username && s.nominator_username.toLowerCase() === String(currentUser.username || '').toLowerCase());
+
+    const voterChipsHtml = voteEntries.length > 0
+      ? voteEntries.map(([k, v]) => `<span class="voter-chip ${k === myKey ? 'is-me' : ''}">${escapeHtml((v && v.name) ? v.name : k)} · 1</span>`).join('')
+      : '<span style="font-size:11px; color:var(--text-dim);">아직 투표 없음 — 우측 버튼으로 1표 투표해보세요!</span>';
+
+    return `
+      <div class="setlist-vote-card ${isTop ? 'is-top-voted' : ''}">
+        <div class="setlist-card-top">
+          <div class="song-info" style="min-width:0; flex:1;">
+            <div class="song-title">${isTop ? '🏆 ' : '🎶 '}${escapeHtml(s.title)}</div>
+            <div class="song-artist">${escapeHtml(s.artist)}</div>
+            <div class="setlist-card-meta">
+              <span class="tag-pill">선곡: ${escapeHtml(s.nominator || '부원')}</span>
+              <span class="tag-pill" style="color:${s.sheet_status === '있음' ? 'var(--accent-cyan)' : 'var(--text-sub)'};">악보: ${escapeHtml(s.sheet_status || '없음')}</span>
+            </div>
+            ${s.memo ? `<div style="font-size:11.5px; color:var(--text-dim); margin-top:5px;">💡 ${escapeHtml(s.memo)}</div>` : ''}
+          </div>
+          <div class="setlist-vote-box">
+            <button type="button" class="btn-vote-toggle ${votedByMe ? 'voted' : ''}" onclick="toggleVoteSetlist(${s.id})">
+              <span>${votedByMe ? '✅ 투표됨' : '👍 투표'}</span>
+              <span class="vote-num">${total}</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="setlist-voters-row">
+          <span style="font-size:11px; font-weight:700; color:var(--text-sub);">합계 ${total}표:</span>
+          ${voterChipsHtml}
+        </div>
+
+        <div class="setlist-card-actions">
+          ${ytUrl ? `<a href="${escapeHtml(ytUrl)}" target="_blank" rel="noopener noreferrer" class="btn-youtube-direct">▶ 유튜브 바로 열기</a>` : ''}
+          ${sheetUrl ? `<a href="${escapeHtml(sheetUrl)}" target="_blank" rel="noopener noreferrer" class="btn-link" style="color:var(--accent-cyan); border-color:rgba(0,223,216,0.3); background:rgba(0,223,216,0.1);">📄 악보 보기</a>` : ''}
+          ${canDelete ? `<button type="button" class="btn-setlist-del" onclick="deleteSetlistItem(${s.id}, '${escapeHtml(s.title).replace(/'/g, "\\'")}')">🗑️ 삭제</button>` : ''}
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+async function toggleVoteSetlist(songId) {
+  if (!window.ObandDB || !window.ObandDB.toggleSetlistVote) return;
+  try {
+    const res = await window.ObandDB.toggleSetlistVote(songId);
+    if (!res || !res.success) {
+      alert((res && res.message) || '투표 처리 실패');
+      return;
+    }
+    showToast(res.voted ? '👍 1표 투표 완료!' : '투표가 취소되었습니다.');
+    await loadSetlists();
+  } catch (err) {
+    alert(`투표 오류: ${err.message}`);
+  }
+}
+
+async function submitUnlockTeamPin(e) {
+  e.preventDefault();
+  const team = activeSetlistTeam || getSetlistTeamList()[0];
+  const input = document.getElementById('unlockTeamPinInput');
+  const errEl = document.getElementById('unlockTeamPinError');
+  const pin = input ? input.value.trim() : '';
+  if (errEl) errEl.style.display = 'none';
+
+  try {
+    const res = await window.ObandDB.verifyTeamPin(team, pin);
+    if (!res || !res.success) {
+      if (errEl) {
+        errEl.textContent = (res && res.message) || 'PIN 번호가 일치하지 않습니다.';
+        errEl.style.display = 'block';
+      }
+      return;
+    }
+    markTeamUnlockedInSession(team);
+    showToast(`🔓 [${team}] 잠금이 해제되었습니다.`);
+    renderCurrentTeamSetlist();
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = `오류: ${err.message}`;
+      errEl.style.display = 'block';
+    }
+  }
+}
+
+function openTeamPinModal() {
+  const team = activeSetlistTeam || getSetlistTeamList()[0];
+  const isLocked = Boolean(cachedTeamLocks[team]);
+  const titleEl = document.getElementById('teamPinModalTitle');
+  const descEl = document.getElementById('teamPinStatusDesc');
+  const curGroup = document.getElementById('teamPinCurrentGroup');
+  const curInput = document.getElementById('teamPinCurrent');
+  const newInput = document.getElementById('teamPinNew');
+  const removeBtn = document.getElementById('btnRemoveTeamPin');
+
+  if (titleEl) titleEl.textContent = `🔒 [${team}] PIN 잠금 관리`;
+  if (descEl) {
+    descEl.innerHTML = isLocked
+      ? `현재 <strong>${escapeHtml(team)}</strong>은 <strong>PIN 잠금이 설정</strong>되어 있습니다.<br>새 PIN으로 변경하거나 잠금을 해제할 수 있습니다.`
+      : `현재 <strong>${escapeHtml(team)}</strong>은 잠금이 없습니다.<br>4자리 숫자 PIN을 설정하면 PIN을 아는 팀원만 선곡·투표에 접근할 수 있습니다.`;
+  }
+  if (curGroup) curGroup.style.display = (isLocked && !isAdmin) ? 'block' : 'none';
+  if (curInput) {
+    curInput.value = '';
+    curInput.required = (isLocked && !isAdmin);
+  }
+  if (newInput) newInput.value = '';
+  if (removeBtn) removeBtn.style.display = isLocked ? 'block' : 'none';
+
+  openModal('teamPinModal');
+}
+
+async function submitTeamPinForm(e) {
+  e.preventDefault();
+  const team = activeSetlistTeam || getSetlistTeamList()[0];
+  const currentPin = (document.getElementById('teamPinCurrent')?.value || '').trim();
+  const newPin = (document.getElementById('teamPinNew')?.value || '').trim();
+
+  try {
+    const res = await window.ObandDB.setTeamPin(team, newPin, currentPin);
+    if (!res || !res.success) {
+      alert((res && res.message) || 'PIN 설정 실패');
+      return;
+    }
+    markTeamUnlockedInSession(team);
+    closeModal('teamPinModal');
+    showToast(`🔒 ${res.message}`);
+    await loadSetlists();
+  } catch (err) {
+    alert(`오류: ${err.message}`);
+  }
+}
+
+async function handleRemoveTeamPin() {
+  const team = activeSetlistTeam || getSetlistTeamList()[0];
+  const currentPin = (document.getElementById('teamPinCurrent')?.value || '').trim();
+  if (!confirm(`[${team}] PIN 잠금을 해제하시겠습니까?`)) return;
+
+  try {
+    const res = await window.ObandDB.removeTeamPin(team, currentPin);
+    if (!res || !res.success) {
+      alert((res && res.message) || 'PIN 해제 실패');
+      return;
+    }
+    closeModal('teamPinModal');
+    showToast(`🔓 ${res.message}`);
+    await loadSetlists();
+  } catch (err) {
+    alert(`오류: ${err.message}`);
+  }
+}
+
 async function deleteSetlistItem(id, title) {
-  if (!isAdmin || !window.ObandDB) return;
-  if (!confirm(`[관리자 권한] 연습곡 "${title}"을(를) 삭제하시겠습니까?`)) return;
+  if (!window.ObandDB) return;
+  if (!confirm(`선곡 "${title}"을(를) 삭제하시겠습니까?`)) return;
   try {
     const res = await window.ObandDB.deleteSetlist(id);
     if (!res || !res.success) {
       alert((res && res.message) || '삭제 실패');
       return;
     }
-    showToast('🗑️ 연습곡이 삭제되었습니다.');
+    showToast('🗑️ 선곡이 삭제되었습니다.');
     await loadSetlists();
   } catch (err) {
     alert(`오류: ${err.message}`);
@@ -2238,11 +2618,25 @@ async function deleteSetlistItem(id, title) {
 }
 
 function openSetlistModal() {
-  document.getElementById('songTitle').value = '';
+  const teams = getSetlistTeamList();
+  const team = activeSetlistTeam || teams[0];
+  if (!isTeamUnlocked(team)) {
+    alert(`[${team}] 잠금을 먼저 해제해 주세요.`);
+    return;
+  }
+  const teamSelect = document.getElementById('songTeam');
+  if (teamSelect) {
+    teamSelect.innerHTML = teams.map(t => `<option value="${escapeHtml(t)}" ${t === team ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('');
+  }
+  const nomInput = document.getElementById('songNominator');
+  if (nomInput) {
+    nomInput.value = (currentUser && (currentUser.display_name || currentUser.username)) || '';
+  }
   document.getElementById('songArtist').value = '';
-  document.getElementById('songKey').value = '';
-  document.getElementById('songTempo').value = '';
+  document.getElementById('songTitle').value = '';
   document.getElementById('songYoutube').value = '';
+  const sheetStatusEl = document.getElementById('songSheetStatus');
+  if (sheetStatusEl) sheetStatusEl.value = '있음';
   document.getElementById('songSheet').value = '';
   document.getElementById('songMemo').value = '';
   openModal('setlistModal');
@@ -2250,12 +2644,14 @@ function openSetlistModal() {
 
 async function submitSetlist(e) {
   e.preventDefault();
+  const team = document.getElementById('songTeam')?.value || activeSetlistTeam || '1팀';
   const body = {
-    title: document.getElementById('songTitle').value.trim(),
+    team,
+    nominator: document.getElementById('songNominator')?.value.trim() || '',
     artist: document.getElementById('songArtist').value.trim(),
-    key_info: document.getElementById('songKey').value.trim(),
-    tempo: document.getElementById('songTempo').value.trim(),
+    title: document.getElementById('songTitle').value.trim(),
     youtube_url: document.getElementById('songYoutube').value.trim(),
+    sheet_status: document.getElementById('songSheetStatus')?.value || '없음',
     sheet_url: document.getElementById('songSheet').value.trim(),
     memo: document.getElementById('songMemo').value.trim()
   };
@@ -2276,9 +2672,10 @@ async function submitSetlist(e) {
       alert(result.message || '등록 실패');
       return;
     }
-    alert('🎵 새 연습곡이 추가되었습니다!');
+    activeSetlistTeam = team;
     closeModal('setlistModal');
-    loadSetlists();
+    showToast(`🎵 [${team}] 새 선곡이 등록되었습니다!`);
+    await loadSetlists();
   } catch (err) {
     alert(`오류: ${err.message}`);
   }
@@ -2477,78 +2874,47 @@ function shareReservationKakao(info) {
 
   const shareText = `[오늘부터 밴드부 🎸 합주실 예약 안내]\n\n📅 일시: ${info.res_date}${dayStr} ${info.start_time} ~ ${info.end_time}${durationText}\n🎸 팀명: ${safeTeam}\n👤 예약자: ${safeMember} 님\n📍 장소: 오뺀 합주실\n\n👉 일정 및 세부 사항 확인:\n${shareUrl}`;
 
-  // 1. A안: PC 브라우저 · 모바일 데스크톱 사이트 모드 · 태블릿/차단 모바일 브라우저에서는 카카오 웹 로그인 팝업 없이 즉시 공유/복사
-  if (!canDirectLaunchKakaoTalkApp()) {
-    const ua = navigator.userAgent || '';
-    const isCoarsePointer = Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
-    const isAndroidDesktopSite = /Linux/i.test(ua) && !/Android/i.test(ua) && (navigator.maxTouchPoints > 1 || (navigator.maxTouchPoints > 0 && isCoarsePointer));
-    const isMobileOrTabletOs = /Android|iPhone|iPad|iPod/i.test(ua);
-
-    if (isMobileOrTabletOs && navigator.share) {
-      navigator.share({
-        title: `오늘부터 밴드부 합주 예약 (${safeTeam})`,
-        text: shareText
-      }).catch(err => {
-        if (!err || err.name !== 'AbortError') {
-          copyShareTextFallback(shareText, '📋 카톡 공유 문구가 복사되었습니다!\n채팅 입력창을 길게 눌러 붙여넣기하세요.');
-        }
+  // 1. 모바일·PC 모두 카카오톡 공식 SDK(Kakao.Share.sendDefault)로 카톡 직접 연결
+  const isKakaoReady = ensureKakaoInitialized();
+  if (isKakaoReady && window.Kakao && window.Kakao.Share && typeof window.Kakao.Share.sendDefault === 'function') {
+    try {
+      window.Kakao.Share.sendDefault({
+        objectType: 'text',
+        text: shareText,
+        link: {
+          mobileWebUrl: shareUrl,
+          webUrl: shareUrl
+        },
+        buttons: [
+          {
+            title: '📅 합주실 일정 확인하기',
+            link: {
+              mobileWebUrl: shareUrl,
+              webUrl: shareUrl
+            }
+          }
+        ]
       });
       return;
-    }
-
-    let toastMsg = '📋 카톡 공유 문구가 복사되었습니다!\nPC 카카오톡 채팅방에 붙여넣기(Ctrl+V)하세요.';
-    if (isAndroidDesktopSite) {
-      toastMsg = '📋 카톡 공유 문구가 복사되었습니다!\n모바일 카톡 앱 바로 열기는 크롬 ⋮ [데스크톱 사이트]를 꺼 주세요.';
-    } else if (isMobileOrTabletOs) {
-      toastMsg = '📋 카톡 공유 문구가 복사되었습니다!\n채팅 입력창을 길게 눌러 붙여넣기하세요.';
-    }
-    copyShareTextFallback(shareText, toastMsg);
-    return;
-  }
-
-  // 2. 스마트폰 모바일 브라우저 (허용 호스트): 카카오톡 공식 SDK 직접 연동 (카톡 앱 즉시 실행 및 채팅방/친구 선택 창 바로 띄우기)
-  if (canUseKakaoSdkShareOnCurrentHost()) {
-    const isKakaoReady = ensureKakaoInitialized();
-    if (isKakaoReady) {
-      try {
-        Kakao.Share.sendDefault({
-          objectType: 'text',
-          text: shareText,
-          link: {
-            mobileWebUrl: shareUrl,
-            webUrl: shareUrl
-          },
-          buttons: [
-            {
-              title: '📅 합주실 일정 확인하기',
-              link: {
-                mobileWebUrl: shareUrl,
-                webUrl: shareUrl
-              }
-            }
-          ]
-        });
-        return; // 카카오톡 공유 호출 완료
-      } catch (err) {
-        console.error('Kakao.Share.sendDefault 에러:', err);
-      }
+    } catch (err) {
+      console.error('Kakao.Share.sendDefault 에러:', err);
     }
   }
 
-  // 3. SDK 미로드/동기 오류/비허용 호스트 시 OS 공유 시트 또는 자동 복사 폴백으로 4019 완전 차단
+  // 2. SDK 미로드/오류 시 OS 공유 시트 또는 자동 복사 폴백
   if (navigator.share) {
     navigator.share({
       title: `오늘부터 밴드부 합주 예약 (${safeTeam})`,
       text: shareText
     }).catch(err => {
       if (!err || err.name !== 'AbortError') {
-        copyShareTextFallback(shareText, '📋 카톡 공유 문구가 복사되었습니다!\n채팅 입력창을 길게 눌러 붙여넣기하세요.');
+        copyShareTextFallback(shareText, '📋 카톡 공유 문구가 복사되었습니다!\n채팅 입력창에 붙여넣기하세요.');
       }
     });
     return;
   }
 
-  copyShareTextFallback(shareText, '📋 카톡 공유 문구가 복사되었습니다!\n채팅 입력창을 길게 눌러 붙여넣기하세요.');
+  copyShareTextFallback(shareText, '📋 카톡 공유 문구가 복사되었습니다!\n카카오톡 채팅방에 붙여넣기(Ctrl+V)하세요.');
 }
 
 function copyShareTextFallback(text, successToastMsg = '📋 카톡 공유 문구가 복사되었습니다!\n단톡방에 붙여넣기(Ctrl+V)하세요.') {

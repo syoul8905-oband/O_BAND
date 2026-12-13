@@ -1,26 +1,42 @@
 /**
- * 오늘부터 밴드부 (오뺀) - Supabase 데이터 계층 모듈 (oband-db.js)
- * 
- * - Render의 15분 절전모드(Cold Start / 30~50초 지연) 원천 차단
- * - GitHub Pages Edge CDN + Supabase BaaS 직결로 0.05초(50ms) 초고속 데이터 로딩
- * - 네이버 계정(배송스케줄 관리 DB)과 100% 분리된 오뺀 전용 데이터베이스
- * - 외부 차단 로그인 게이트 + 통합 관리자 계정 및 계정 생성/관리 지원
+ * 오늘부터 밴드부 (오뺀) - Firebase Cloud Firestore 데이터 계층 모듈 (oband-db.js)
+ *
+ * - GitHub Pages Edge CDN + Firebase Firestore 직결로 콜드스타트 없이 초고속 로딩
+ * - 복합 색인 불필요 설계 (단일 equality 필터: source_sheet / res_month / delivery_date)
+ * - 월별 예약 쿼리(res_month) + 단일 문서 실시간 구독(oband_meta/live_sync)으로 무료 쿼터 보호
+ * - 기존 window.ObandDB 인터페이스 및 숫자 ID 체계 100% 호환 유지
  */
 
 (function(window) {
   'use strict';
 
-  const cfg = window.SUPABASE_CONFIG || {
-    url: 'https://gideypynmhpjucgszyce.supabase.co',
-    anonKey: 'sb_publishable_pLF_neZMUjj3G7PsiH_tuw_rfRuu8eP'
-  };
+  const COLLECTION_NAME = 'delivery_schedules';
+  const META_COLLECTION = 'oband_meta';
+  const COUNTER_DOC = 'counter';
+  const LIVE_SYNC_DOC = 'live_sync';
 
-  const headers = {
-    'apikey': cfg.anonKey,
-    'Authorization': `Bearer ${cfg.anonKey}`,
-    'Content-Type': 'application/json',
-    'Prefer': 'return=representation'
-  };
+  const cfg = window.FIREBASE_CONFIG;
+  let db = null;
+
+  function getDb() {
+    if (db) return db;
+    if (!window.firebase || !cfg || !cfg.projectId) {
+      throw new Error('Firebase SDK 또는 FIREBASE_CONFIG가 로드되지 않았습니다.');
+    }
+    const app = window.firebase.apps && window.firebase.apps.length > 0
+      ? window.firebase.app()
+      : window.firebase.initializeApp(cfg);
+    db = app.firestore();
+    return db;
+  }
+
+  function colRef() {
+    return getDb().collection(COLLECTION_NAME);
+  }
+
+  function metaRef(docId) {
+    return getDb().collection(META_COLLECTION).doc(docId);
+  }
 
   // 순수 JS 동기 SHA-256 해시 (HTTP/HTTPS/file 모두 동일 동작)
   function sha256(ascii) {
@@ -116,38 +132,85 @@
     return `${my}-${mm}-${md}`;
   }
 
-  async function apiFetch(endpoint, options = {}) {
-    const url = `${cfg.url}/rest/v1/${endpoint}`;
-    const opts = {
-      ...options,
-      headers: { ...headers, ...(options.headers || {}) }
+  // Firestore 문서 -> 기존 row 포맷 정규화
+  function docToRow(docSnap) {
+    const data = docSnap.data() || {};
+    const numId = Number(data.id != null ? data.id : docSnap.id);
+    return {
+      ...data,
+      id: Number.isFinite(numId) ? numId : docSnap.id
     };
-    const res = await fetch(url, opts);
-    if (!res.ok) {
-      let errorMsg = `HTTP ${res.status}`;
-      try {
-        const errJson = await res.json();
-        errorMsg = errJson.message || errJson.error || errorMsg;
-      } catch (e) {}
-      throw new Error(errorMsg);
+  }
+
+  // 트랜잭션 기반 원자적 숫자 ID 발급 (기존 숫자 ID 체계 및 동시성 Tie-Breaker 호환)
+  async function allocateNextId() {
+    const firestore = getDb();
+    const counterDocRef = metaRef(COUNTER_DOC);
+    return await firestore.runTransaction(async (tx) => {
+      const snap = await tx.get(counterDocRef);
+      let nextId = 3000;
+      if (snap.exists && Number.isFinite(Number(snap.data().next_id))) {
+        nextId = Number(snap.data().next_id);
+      }
+      tx.set(counterDocRef, { next_id: nextId + 1 }, { merge: true });
+      return nextId;
+    });
+  }
+
+  async function insertRow(payload) {
+    const newId = await allocateNextId();
+    const record = {
+      delivery_date: null,
+      contract_no: null,
+      category: null,
+      driver_name: null,
+      customer_name: null,
+      address: null,
+      visit_time: null,
+      contact: null,
+      items: null,
+      danpra_storage: null,
+      call_status: null,
+      status: 'active',
+      delivery_method: '직배송',
+      memo_special: '',
+      memo_full: null,
+      source_sheet: null,
+      latitude: null,
+      longitude: null,
+      stop_order: null,
+      ...payload,
+      id: newId,
+      created_at: new Date().toISOString()
+    };
+    if (record.source_sheet === 'OBAND_RESERVATION' && record.delivery_date) {
+      record.res_month = String(record.delivery_date).slice(0, 7);
     }
-    const text = await res.text();
-    return text ? JSON.parse(text) : null;
+    await colRef().doc(String(newId)).set(record);
+    return record;
+  }
+
+  async function getRowById(id, expectedSheet = null) {
+    const snap = await colRef().doc(String(Number(id))).get();
+    if (!snap.exists) return null;
+    const row = docToRow(snap);
+    if (expectedSheet && row.source_sheet !== expectedSheet) return null;
+    return row;
+  }
+
+  async function getSheetRows(sheetName) {
+    const snap = await colRef().where('source_sheet', '==', sheetName).get();
+    return snap.docs.map(docToRow);
   }
 
   // =========================================================================
-  // 경량 네이티브 실시간 동기화 엔진 (Supabase Realtime Broadcast + Tab Sync)
+  // 경량 네이티브 실시간 동기화 엔진 (Firestore 단일 문서 onSnapshot + Tab Sync)
   // =========================================================================
-  const REALTIME_TOPIC = 'realtime:oband-live-sync';
   const CLIENT_INSTANCE_ID = 'ob_' + Math.random().toString(36).slice(2, 10) + '_' + Date.now().toString(36);
-  let rtSocket = null;
-  let rtHeartbeatTimer = null;
-  let rtReconnectTimer = null;
+  let rtUnsubscribe = null;
+  let rtConnected = false;
+  let rtFirstSnapshotSkipped = false;
   let rtRefSeq = 0;
-  let rtJoined = false;
-  let rtShouldStayConnected = false;
-  let rtReconnectDelayMs = 1500;
-  let rtNeedCatchUpSync = false;
   let rtSyncHandler = null;
   let rtStatusHandler = null;
   let tabChannel = null;
@@ -188,162 +251,60 @@
     }
   }
 
-  function buildRealtimeWsUrl() {
-    const base = String(cfg.url || '').trim();
-    if (!/^https?:\/\//i.test(base) || !cfg.anonKey) return '';
-    const wsBase = base.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://').replace(/\/+$/, '');
-    return `${wsBase}/realtime/v1/websocket?apikey=${encodeURIComponent(cfg.anonKey)}&vsn=1.0.0`;
-  }
-
   function notifyRealtimeStatus(connected) {
+    rtConnected = Boolean(connected);
     if (typeof rtStatusHandler === 'function') {
       try {
-        rtStatusHandler(Boolean(connected));
+        rtStatusHandler(rtConnected);
       } catch (e) {}
-    }
-  }
-
-  function clearRealtimeTimers() {
-    if (rtHeartbeatTimer) {
-      clearInterval(rtHeartbeatTimer);
-      rtHeartbeatTimer = null;
-    }
-    if (rtReconnectTimer) {
-      clearTimeout(rtReconnectTimer);
-      rtReconnectTimer = null;
-    }
-  }
-
-  function openRealtimeSocket() {
-    if (!rtShouldStayConnected || typeof window.WebSocket !== 'function') return;
-    const wsUrl = buildRealtimeWsUrl();
-    if (!wsUrl) return;
-
-    if (rtSocket && (rtSocket.readyState === 0 || rtSocket.readyState === 1)) {
-      return;
-    }
-
-    try {
-      const ws = new window.WebSocket(wsUrl);
-      rtSocket = ws;
-
-      ws.onopen = () => {
-        if (rtSocket !== ws || !rtShouldStayConnected) {
-          try { ws.close(); } catch (e) {}
-          return;
-        }
-        rtRefSeq++;
-        ws.send(JSON.stringify({
-          topic: REALTIME_TOPIC,
-          event: 'phx_join',
-          payload: {
-            config: {
-              broadcast: { self: false },
-              presence: { key: '' }
-            }
-          },
-          ref: String(rtRefSeq)
-        }));
-
-        if (rtHeartbeatTimer) clearInterval(rtHeartbeatTimer);
-        rtHeartbeatTimer = setInterval(() => {
-          if (rtSocket && rtSocket.readyState === 1) {
-            rtRefSeq++;
-            rtSocket.send(JSON.stringify({
-              topic: 'phoenix',
-              event: 'heartbeat',
-              payload: {},
-              ref: String(rtRefSeq)
-            }));
-          }
-        }, 28000);
-      };
-
-      ws.onmessage = (ev) => {
-        if (!ev || !ev.data) return;
-        let msg;
-        try {
-          msg = JSON.parse(ev.data);
-        } catch (e) {
-          return;
-        }
-        if (msg.topic === REALTIME_TOPIC && msg.event === 'phx_reply' && msg.payload && msg.payload.status === 'ok') {
-          const wasReconnect = rtNeedCatchUpSync;
-          rtJoined = true;
-          rtReconnectDelayMs = 1500;
-          rtNeedCatchUpSync = false;
-          notifyRealtimeStatus(true);
-          if (wasReconnect && typeof rtSyncHandler === 'function') {
-            try {
-              rtSyncHandler({ kind: 'reconnected', ts: Date.now() });
-            } catch (e) {}
-          }
-          return;
-        }
-        if (msg.event === 'broadcast' && msg.payload && msg.payload.event === 'oband_sync') {
-          handleIncomingSyncPayload(msg.payload.payload);
-        }
-      };
-
-      ws.onclose = () => {
-        const wasJoined = rtJoined;
-        rtJoined = false;
-        if (rtHeartbeatTimer) {
-          clearInterval(rtHeartbeatTimer);
-          rtHeartbeatTimer = null;
-        }
-        if (rtSocket === ws) {
-          rtSocket = null;
-        }
-        notifyRealtimeStatus(false);
-        if (rtShouldStayConnected) {
-          if (wasJoined) rtNeedCatchUpSync = true;
-          const waitMs = rtReconnectDelayMs;
-          rtReconnectDelayMs = Math.min(30000, Math.round(rtReconnectDelayMs * 1.8));
-          if (rtReconnectTimer) clearTimeout(rtReconnectTimer);
-          rtReconnectTimer = setTimeout(() => {
-            openRealtimeSocket();
-          }, waitMs);
-        }
-      };
-
-      ws.onerror = () => {
-        // WebSocket 종료 처리는 onclose에서 백오프 재연결 수행
-      };
-    } catch (err) {
-      console.warn('[ObandDB Realtime] 소켓 생성 실패:', err);
     }
   }
 
   function connectRealtime(onSyncEvent, onStatusChange) {
     rtSyncHandler = onSyncEvent || rtSyncHandler;
     rtStatusHandler = onStatusChange || rtStatusHandler;
-    rtShouldStayConnected = true;
     initSameBrowserTabChannel();
-    openRealtimeSocket();
+
+    if (rtUnsubscribe) return;
+    rtFirstSnapshotSkipped = false;
+
+    try {
+      rtUnsubscribe = metaRef(LIVE_SYNC_DOC).onSnapshot(
+        (docSnap) => {
+          if (!rtConnected) {
+            notifyRealtimeStatus(true);
+          }
+          if (!rtFirstSnapshotSkipped) {
+            rtFirstSnapshotSkipped = true;
+            if (docSnap.exists) {
+              const initData = docSnap.data();
+              if (initData && initData.eventId) rememberEventId(initData.eventId);
+            }
+            return;
+          }
+          if (docSnap.exists) {
+            handleIncomingSyncPayload(docSnap.data());
+          }
+        },
+        (err) => {
+          console.warn('[ObandDB Realtime] Firestore 실시간 구독 오류:', err);
+          notifyRealtimeStatus(false);
+        }
+      );
+    } catch (err) {
+      console.warn('[ObandDB Realtime] 구독 초기화 실패:', err);
+      notifyRealtimeStatus(false);
+    }
   }
 
   function disconnectRealtime() {
-    rtShouldStayConnected = false;
-    rtJoined = false;
-    rtNeedCatchUpSync = false;
-    clearRealtimeTimers();
-    if (rtSocket) {
-      const ws = rtSocket;
-      rtSocket = null;
+    if (rtUnsubscribe) {
       try {
-        if (ws.readyState === 1) {
-          rtRefSeq++;
-          ws.send(JSON.stringify({
-            topic: REALTIME_TOPIC,
-            event: 'phx_leave',
-            payload: {},
-            ref: String(rtRefSeq)
-          }));
-        }
-        ws.close();
+        rtUnsubscribe();
       } catch (e) {}
+      rtUnsubscribe = null;
     }
+    rtFirstSnapshotSkipped = false;
     notifyRealtimeStatus(false);
   }
 
@@ -363,29 +324,19 @@
       } catch (e) {}
     }
 
-    if (rtSocket && rtSocket.readyState === 1 && rtJoined) {
-      try {
-        rtRefSeq++;
-        rtSocket.send(JSON.stringify({
-          topic: REALTIME_TOPIC,
-          event: 'broadcast',
-          payload: {
-            type: 'broadcast',
-            event: 'oband_sync',
-            payload
-          },
-          ref: String(rtRefSeq)
-        }));
-      } catch (e) {}
-    }
+    try {
+      metaRef(LIVE_SYNC_DOC).set(payload).catch((err) => {
+        console.warn('[ObandDB Realtime] 동기화 이벤트 전파 실패:', err);
+      });
+    } catch (e) {}
   }
 
   const ObandDB = {
     // 0. 초기 관리자 계정 시드 확인 (admin / 123456789)
     async ensureDefaultAdmin() {
-      const existing = await apiFetch('delivery_schedules?source_sheet=eq.OBAND_USERS&limit=1');
-      if (!existing || existing.length === 0) {
-        const adminPayload = {
+      const existing = await colRef().where('source_sheet', '==', 'OBAND_USERS').limit(1).get();
+      if (existing.empty) {
+        await insertRow({
           source_sheet: 'OBAND_USERS',
           customer_name: 'admin',
           contact: hashPassword('123456789'),
@@ -393,10 +344,6 @@
           driver_name: '총괄 관리자',
           status: 'active',
           memo_special: getTodayString()
-        };
-        await apiFetch('delivery_schedules', {
-          method: 'POST',
-          body: JSON.stringify(adminPayload)
         });
       }
     },
@@ -412,15 +359,12 @@
 
       await ObandDB.ensureDefaultAdmin();
 
-      const rows = await apiFetch(
-        `delivery_schedules?source_sheet=eq.OBAND_USERS&customer_name=eq.${encodeURIComponent(cleanId)}`
-      );
+      const allUsers = await getSheetRows('OBAND_USERS');
+      const account = allUsers.find(r => String(r.customer_name || '').trim().toLowerCase() === cleanId);
 
-      if (!rows || rows.length === 0) {
+      if (!account) {
         return { success: false, message: '아이디 또는 비밀번호가 일치하지 않습니다.' };
       }
-
-      const account = rows[0];
 
       // 휴식 계정 (비밀번호 일치 여부와 무관하게 로그인 원천 차단)
       if (account.category === 'rest' || account.status === 'rest' || account.status === 'inactive') {
@@ -435,10 +379,7 @@
 
       // 구버전 미솔트 해시 계정 자동 업그레이드
       if (account.contact === rawHash && account.contact !== inputHash) {
-        apiFetch(`delivery_schedules?id=eq.${Number(account.id)}&source_sheet=eq.OBAND_USERS`, {
-          method: 'PATCH',
-          body: JSON.stringify({ contact: inputHash })
-        }).catch(() => {});
+        colRef().doc(String(Number(account.id))).update({ contact: inputHash }).catch(() => {});
       }
 
       const role = account.category === 'admin' ? 'admin' : (account.category === 'staff' ? 'staff' : (account.category === 'rest' ? 'rest' : 'member'));
@@ -459,14 +400,14 @@
       if (!isAdminSession()) {
         return { success: false, message: '관리자 권한이 필요합니다.' };
       }
-      const rows = await apiFetch('delivery_schedules?source_sheet=eq.OBAND_USERS&order=category.asc,id.asc');
+      const rows = await getSheetRows('OBAND_USERS');
       const users = (rows || []).map(r => ({
         id: r.id,
         username: r.customer_name,
         role: r.category === 'admin' ? 'admin' : (r.category === 'staff' ? 'staff' : (r.category === 'rest' || r.status === 'rest' ? 'rest' : 'member')),
         display_name: r.driver_name || r.customer_name,
         status: r.status || 'active',
-        created_at: r.memo_special || (r.created_at ? r.created_at.substring(0, 10) : '')
+        created_at: r.memo_special || (r.created_at ? String(r.created_at).substring(0, 10) : '')
       }));
 
       // 계정 정렬 규칙: 1) admin 최상단 -> 2) 이윤형 -> 3) 가입일자 없는 계정 -> 4) 가입일자 빠른 순서(오름차순)
@@ -522,14 +463,13 @@
         return { success: false, message: '비밀번호는 최소 4자 이상 입력해 주세요.' };
       }
 
-      const dup = await apiFetch(
-        `delivery_schedules?source_sheet=eq.OBAND_USERS&customer_name=eq.${encodeURIComponent(username)}`
-      );
-      if (dup && dup.length > 0) {
+      const allUsers = await getSheetRows('OBAND_USERS');
+      const dup = allUsers.find(r => String(r.customer_name || '').trim().toLowerCase() === username);
+      if (dup) {
         return { success: false, message: `이미 존재하는 아이디(${username})입니다.` };
       }
 
-      const insertPayload = {
+      const inserted = await insertRow({
         source_sheet: 'OBAND_USERS',
         customer_name: username,
         contact: hashPassword(password),
@@ -537,17 +477,12 @@
         driver_name: display_name,
         status: role === 'rest' ? 'rest' : 'active',
         memo_special: getTodayString()
-      };
-
-      const inserted = await apiFetch('delivery_schedules', {
-        method: 'POST',
-        body: JSON.stringify(insertPayload)
       });
 
       return {
         success: true,
         message: `새 계정 [${username}]이 성공적으로 생성되었습니다.`,
-        id: inserted && inserted[0] ? inserted[0].id : null
+        id: inserted ? inserted.id : null
       };
     },
 
@@ -556,11 +491,10 @@
       if (!isAdminSession()) {
         return { success: false, message: '관리자 권한이 필요합니다.' };
       }
-      const targetRows = await apiFetch(`delivery_schedules?id=eq.${Number(userId)}&source_sheet=eq.OBAND_USERS`);
-      if (!targetRows || targetRows.length === 0) {
+      const target = await getRowById(userId, 'OBAND_USERS');
+      if (!target) {
         return { success: false, message: '수정할 계정을 찾을 수 없습니다.' };
       }
-      const target = targetRows[0];
 
       const patchPayload = {};
       if (data.role) {
@@ -569,8 +503,9 @@
           return { success: false, message: '올바른 계정 구분을 선택해 주세요.' };
         }
         if (target.category === 'admin' && data.role !== 'admin') {
-          const allAdmins = await apiFetch('delivery_schedules?source_sheet=eq.OBAND_USERS&category=eq.admin&status=eq.active');
-          if (!allAdmins || allAdmins.length <= 1) {
+          const allUsers = await getSheetRows('OBAND_USERS');
+          const allAdmins = allUsers.filter(r => r.category === 'admin' && r.status === 'active');
+          if (allAdmins.length <= 1) {
             return { success: false, message: '마지막 관리자 계정의 권한은 변경할 수 없습니다.' };
           }
         }
@@ -588,20 +523,18 @@
         if (target.customer_name === 'admin' && cleanId.toLowerCase() !== 'admin') {
           return { success: false, message: '기본 admin 아이디는 변경할 수 없습니다.' };
         }
-        const dup = await apiFetch(
-          `delivery_schedules?source_sheet=eq.OBAND_USERS&customer_name=eq.${encodeURIComponent(cleanId)}&id=neq.${Number(userId)}`
+        const allUsers = await getSheetRows('OBAND_USERS');
+        const dup = allUsers.find(r =>
+          String(r.customer_name || '').trim().toLowerCase() === cleanId.toLowerCase() &&
+          Number(r.id) !== Number(userId)
         );
-        if (dup && dup.length > 0) {
+        if (dup) {
           return { success: false, message: `이미 존재하는 아이디(${cleanId})입니다.` };
         }
         patchPayload.customer_name = cleanId;
       }
 
-      await apiFetch(`delivery_schedules?id=eq.${Number(userId)}&source_sheet=eq.OBAND_USERS`, {
-        method: 'PATCH',
-        body: JSON.stringify(patchPayload)
-      });
-
+      await colRef().doc(String(Number(userId))).update(patchPayload);
       return { success: true, message: '계정 정보가 성공적으로 수정되었습니다.' };
     },
 
@@ -615,15 +548,11 @@
         return { success: false, message: '새 비밀번호는 최소 4자 이상 입력해 주세요.' };
       }
 
-      await apiFetch(`delivery_schedules?id=eq.${Number(userId)}&source_sheet=eq.OBAND_USERS`, {
-        method: 'PATCH',
-        body: JSON.stringify({ contact: hashPassword(pw) })
-      });
-
+      await colRef().doc(String(Number(userId))).update({ contact: hashPassword(pw) });
       return { success: true, message: '비밀번호가 성공적으로 변경되었습니다.' };
     },
 
-    // 0-4b. 일반 부원 본인 비밀번호 변경 (본인 세션 + 현재 비밀번호 검증 + CAS 일치 시에만 수정)
+    // 0-4b. 일반 부원 본인 비밀번호 변경 (트랜잭션 CAS 검증 포함)
     async changeOwnPassword(currentPassword, newPassword) {
       const sessionUser = getSessionUser();
       if (!sessionUser || !sessionUser.id || !sessionUser.username) {
@@ -643,40 +572,39 @@
       }
 
       const cleanId = String(sessionUser.username).trim().toLowerCase();
-      const rows = await apiFetch(
-        `delivery_schedules?select=id,customer_name,contact,category,status&id=eq.${Number(sessionUser.id)}&source_sheet=eq.OBAND_USERS&customer_name=eq.${encodeURIComponent(cleanId)}&status=eq.active`
-      );
-      if (!rows || rows.length === 0) {
-        return {
-          success: false,
-          code: 'ACCOUNT_NOT_FOUND',
-          message: '계정 정보를 찾을 수 없거나 관리자에 의해 삭제되었습니다. 다시 로그인해 주세요.'
-        };
-      }
-
-      const account = rows[0];
       const currentHash = hashPassword(curPw);
-      if (account.contact !== currentHash) {
-        return { success: false, message: '현재 비밀번호가 일치하지 않습니다.' };
-      }
-
       const nextHash = hashPassword(nextPw);
-      const updated = await apiFetch(
-        `delivery_schedules?id=eq.${Number(account.id)}&source_sheet=eq.OBAND_USERS&customer_name=eq.${encodeURIComponent(account.customer_name)}&contact=eq.${encodeURIComponent(currentHash)}`,
-        {
-          method: 'PATCH',
-          body: JSON.stringify({ contact: nextHash })
+      const docRef = colRef().doc(String(Number(sessionUser.id)));
+
+      const result = await getDb().runTransaction(async (tx) => {
+        const snap = await tx.get(docRef);
+        if (!snap.exists) {
+          return {
+            success: false,
+            code: 'ACCOUNT_NOT_FOUND',
+            message: '계정 정보를 찾을 수 없거나 관리자에 의해 삭제되었습니다. 다시 로그인해 주세요.'
+          };
         }
-      );
+        const account = snap.data();
+        if (
+          account.source_sheet !== 'OBAND_USERS' ||
+          String(account.customer_name || '').trim().toLowerCase() !== cleanId ||
+          account.status !== 'active'
+        ) {
+          return {
+            success: false,
+            code: 'ACCOUNT_NOT_FOUND',
+            message: '계정 정보를 찾을 수 없거나 관리자에 의해 삭제되었습니다. 다시 로그인해 주세요.'
+          };
+        }
+        if (account.contact !== currentHash) {
+          return { success: false, message: '현재 비밀번호가 일치하지 않습니다.' };
+        }
+        tx.update(docRef, { contact: nextHash });
+        return { success: true, message: '비밀번호가 성공적으로 변경되었습니다.' };
+      });
 
-      if (!Array.isArray(updated) || updated.length === 0) {
-        return {
-          success: false,
-          message: '비밀번호 변경에 실패했습니다. 잠시 후 다시 시도해 주세요.'
-        };
-      }
-
-      return { success: true, message: '비밀번호가 성공적으로 변경되었습니다.' };
+      return result;
     },
 
     // 0-5. 계정 삭제 (관리자 전용 / 마지막 관리자 및 본인 계정 보호)
@@ -685,40 +613,35 @@
         return { success: false, message: '관리자 권한이 필요합니다.' };
       }
       const sessionUser = getSessionUser();
-      const targetRows = await apiFetch(`delivery_schedules?id=eq.${Number(userId)}&source_sheet=eq.OBAND_USERS`);
-      if (!targetRows || targetRows.length === 0) {
+      const target = await getRowById(userId, 'OBAND_USERS');
+      if (!target) {
         return { success: false, message: '삭제할 계정을 찾을 수 없습니다.' };
       }
-      const target = targetRows[0];
 
       if (sessionUser && sessionUser.username === target.customer_name) {
         return { success: false, message: '현재 로그인 중인 본인 계정은 삭제할 수 없습니다.' };
       }
 
       if (target.category === 'admin') {
-        const allAdmins = await apiFetch('delivery_schedules?source_sheet=eq.OBAND_USERS&category=eq.admin&status=eq.active');
-        if (!allAdmins || allAdmins.length <= 1) {
+        const allUsers = await getSheetRows('OBAND_USERS');
+        const allAdmins = allUsers.filter(r => r.category === 'admin' && r.status === 'active');
+        if (allAdmins.length <= 1) {
           return { success: false, message: '최소 1명의 관리자 계정은 유지되어야 하므로 삭제할 수 없습니다.' };
         }
       }
 
-      await apiFetch(`delivery_schedules?id=eq.${Number(userId)}&source_sheet=eq.OBAND_USERS`, {
-        method: 'DELETE'
-      });
-
+      await colRef().doc(String(Number(userId))).delete();
       return { success: true, message: `계정 [${target.customer_name}]이 삭제되었습니다.` };
     },
 
     // 1. 시스템 설정 및 예약 허용 윈도우 조회
     async getBookingWindow() {
       try {
-        const rows = await apiFetch('delivery_schedules?select=customer_name,memo_full&source_sheet=eq.OBAND_CONFIG');
+        const rows = await getSheetRows('OBAND_CONFIG');
         const settingsMap = {};
-        if (Array.isArray(rows)) {
-          rows.forEach(r => {
-            settingsMap[r.customer_name] = r.memo_full;
-          });
-        }
+        rows.forEach(r => {
+          settingsMap[r.customer_name] = r.memo_full;
+        });
 
         const open_weeks = Number(settingsMap.open_weeks || 2);
         const reset_day = Number(settingsMap.reset_day || 0);
@@ -758,17 +681,21 @@
       }
     },
 
-    // 2. 월간 예약 데이터 조회 (Rule 7 페이로드 다이어트: 필수 컬럼만 선택)
+    // 2. 월간 예약 데이터 조회 (res_month 단일 필터로 해당 월만 조회 -> 읽기 쿼터 보호)
     async getMonthReservations(year, month) {
       const monthStr = `${year}-${String(month).padStart(2, '0')}`;
-      const startDate = `${monthStr}-01`;
-      const endDate = `${monthStr}-31`;
+      const snap = await colRef().where('res_month', '==', monthStr).get();
+      const rows = snap.docs
+        .map(docToRow)
+        .filter(r => r.source_sheet === 'OBAND_RESERVATION' && r.status === 'confirmed');
 
-      const rows = await apiFetch(
-        `delivery_schedules?select=id,delivery_date,visit_time,contract_no,customer_name,driver_name,items,memo_special,status,created_at&source_sheet=eq.OBAND_RESERVATION&delivery_date=gte.${startDate}&delivery_date=lte.${endDate}&status=eq.confirmed&order=delivery_date.asc,visit_time.asc`
-      );
+      rows.sort((a, b) => {
+        const dCmp = String(a.delivery_date || '').localeCompare(String(b.delivery_date || ''));
+        if (dCmp !== 0) return dCmp;
+        return String(a.visit_time || '').localeCompare(String(b.visit_time || ''));
+      });
 
-      const reservations = (rows || []).map(r => ({
+      const reservations = rows.map(r => ({
         id: r.id,
         res_date: r.delivery_date,
         start_time: r.visit_time,
@@ -836,13 +763,10 @@
       // 수정 모드인 경우: 기존 예약의 PIN 일치 여부 확인 (관리자는 우회)
       let existingRecordForRollback = null;
       if (isEditMode) {
-        const existingRows = await apiFetch(
-          `delivery_schedules?select=id,delivery_date,visit_time,contract_no,customer_name,driver_name,items,memo_special,contact,status&id=eq.${editId}&source_sheet=eq.OBAND_RESERVATION`
-        );
-        if (!existingRows || existingRows.length === 0) {
+        const existing = await getRowById(editId, 'OBAND_RESERVATION');
+        if (!existing) {
           return { success: false, message: '수정할 예약 정보를 찾을 수 없습니다.' };
         }
-        const existing = existingRows[0];
         existingRecordForRollback = existing;
         if (existing.status === 'cancelled') {
           return { success: false, message: '이미 취소된 예약은 수정할 수 없습니다.' };
@@ -853,23 +777,25 @@
         }
       }
 
-      // 중복 예약 검증 (동일 날짜의 확정 예약과 시간 겹침 체크)
-      let conflictQuery = `delivery_schedules?select=id,visit_time,contract_no,customer_name,status&source_sheet=eq.OBAND_RESERVATION&delivery_date=eq.${res_date}&status=eq.confirmed`;
-      if (isEditMode) {
-        conflictQuery += `&id=neq.${editId}`;
-      }
-      const existingDateRows = await apiFetch(conflictQuery);
-      if (Array.isArray(existingDateRows)) {
-        for (const r of existingDateRows) {
-          const exStart = r.visit_time;
-          const exEnd = r.contract_no;
-          if (!(exEnd <= start_time || exStart >= end_time)) {
-            return {
-              success: false,
-              status: 409,
-              message: `해당 시간대(${start_time}~${end_time})에 이미 예약(${r.customer_name}님, ${exStart}~${exEnd})이 존재합니다.`
-            };
-          }
+      // 중복 예약 검증 (동일 날짜의 확정 예약과 시간 겹침 체크 - 단일 equality 쿼리)
+      const daySnap = await colRef().where('delivery_date', '==', res_date).get();
+      const existingDateRows = daySnap.docs
+        .map(docToRow)
+        .filter(r =>
+          r.source_sheet === 'OBAND_RESERVATION' &&
+          r.status === 'confirmed' &&
+          (!isEditMode || Number(r.id) !== editId)
+        );
+
+      for (const r of existingDateRows) {
+        const exStart = r.visit_time;
+        const exEnd = r.contract_no;
+        if (!(exEnd <= start_time || exStart >= end_time)) {
+          return {
+            success: false,
+            status: 409,
+            message: `해당 시간대(${start_time}~${end_time})에 이미 예약(${r.customer_name}님, ${exStart}~${exEnd})이 존재합니다.`
+          };
         }
       }
 
@@ -877,6 +803,7 @@
       if (isEditMode) {
         const updatePayload = {
           delivery_date: res_date,
+          res_month: res_date.slice(0, 7),
           visit_time: start_time,
           contract_no: end_time,
           customer_name: member_name,
@@ -884,30 +811,30 @@
           items: part,
           memo_special: purpose
         };
-        await apiFetch(`delivery_schedules?id=eq.${editId}`, {
-          method: 'PATCH',
-          body: JSON.stringify(updatePayload)
-        });
+        await colRef().doc(String(editId)).update(updatePayload);
 
-        // 0.05초 동시 수정/등록 경합 검증
-        const postRows = await apiFetch(
-          `delivery_schedules?select=id,visit_time,contract_no,customer_name&source_sheet=eq.OBAND_RESERVATION&delivery_date=eq.${res_date}&status=eq.confirmed&id=neq.${editId}&order=id.asc`
-        );
-        const raced = Array.isArray(postRows)
-          ? postRows.find(r => !(r.contract_no <= start_time || r.visit_time >= end_time))
-          : null;
+        // 동시 수정/등록 경합 사후 검증
+        const postSnap = await colRef().where('delivery_date', '==', res_date).get();
+        const postRows = postSnap.docs
+          .map(docToRow)
+          .filter(r =>
+            r.source_sheet === 'OBAND_RESERVATION' &&
+            r.status === 'confirmed' &&
+            Number(r.id) !== editId
+          )
+          .sort((a, b) => a.id - b.id);
+
+        const raced = postRows.find(r => !(r.contract_no <= start_time || r.visit_time >= end_time));
         if (raced && existingRecordForRollback) {
-          await apiFetch(`delivery_schedules?id=eq.${editId}`, {
-            method: 'PATCH',
-            body: JSON.stringify({
-              delivery_date: existingRecordForRollback.delivery_date,
-              visit_time: existingRecordForRollback.visit_time,
-              contract_no: existingRecordForRollback.contract_no,
-              customer_name: existingRecordForRollback.customer_name,
-              driver_name: existingRecordForRollback.driver_name,
-              items: existingRecordForRollback.items,
-              memo_special: existingRecordForRollback.memo_special
-            })
+          await colRef().doc(String(editId)).update({
+            delivery_date: existingRecordForRollback.delivery_date,
+            res_month: String(existingRecordForRollback.delivery_date || '').slice(0, 7),
+            visit_time: existingRecordForRollback.visit_time,
+            contract_no: existingRecordForRollback.contract_no,
+            customer_name: existingRecordForRollback.customer_name,
+            driver_name: existingRecordForRollback.driver_name,
+            items: existingRecordForRollback.items,
+            memo_special: existingRecordForRollback.memo_special
           }).catch(() => {});
           return {
             success: false,
@@ -930,9 +857,10 @@
           id: editId
         };
       } else {
-        const insertPayload = {
+        const inserted = await insertRow({
           source_sheet: 'OBAND_RESERVATION',
           delivery_date: res_date,
+          res_month: res_date.slice(0, 7),
           visit_time: start_time,
           contract_no: end_time,
           customer_name: member_name,
@@ -941,25 +869,24 @@
           contact: pin,
           status: 'confirmed',
           memo_special: purpose
-        };
-        const inserted = await apiFetch('delivery_schedules', {
-          method: 'POST',
-          body: JSON.stringify(insertPayload)
         });
-        const newId = inserted && inserted[0] ? Number(inserted[0].id) : null;
+        const newId = inserted ? Number(inserted.id) : null;
 
-        // Post-Insert Tie-Breaker: 0.05초 동시 클릭 시 먼저 발급된 최소 ID만 생존
+        // Post-Insert Tie-Breaker: 동시 클릭 시 먼저 발급된 최소 ID만 생존
         if (newId) {
-          const priorRows = await apiFetch(
-            `delivery_schedules?select=id,visit_time,contract_no,customer_name&source_sheet=eq.OBAND_RESERVATION&delivery_date=eq.${res_date}&status=eq.confirmed&id=lt.${newId}&order=id.asc`
-          );
-          const winner = Array.isArray(priorRows)
-            ? priorRows.find(r => !(r.contract_no <= start_time || r.visit_time >= end_time))
-            : null;
+          const postSnap = await colRef().where('delivery_date', '==', res_date).get();
+          const priorRows = postSnap.docs
+            .map(docToRow)
+            .filter(r =>
+              r.source_sheet === 'OBAND_RESERVATION' &&
+              r.status === 'confirmed' &&
+              Number(r.id) < newId
+            )
+            .sort((a, b) => a.id - b.id);
+
+          const winner = priorRows.find(r => !(r.contract_no <= start_time || r.visit_time >= end_time));
           if (winner) {
-            await apiFetch(`delivery_schedules?id=eq.${newId}&source_sheet=eq.OBAND_RESERVATION`, {
-              method: 'DELETE'
-            }).catch(() => {});
+            await colRef().doc(String(newId)).delete().catch(() => {});
             return {
               success: false,
               status: 409,
@@ -994,21 +921,17 @@
         return { success: false, message: '예약 ID와 비밀번호(PIN)를 입력해 주세요.' };
       }
 
-      const rows = await apiFetch(`delivery_schedules?select=id,contact,delivery_date,visit_time,contract_no,customer_name&id=eq.${cancelId}&source_sheet=eq.OBAND_RESERVATION`);
-      if (!rows || rows.length === 0) {
+      const existing = await getRowById(cancelId, 'OBAND_RESERVATION');
+      if (!existing) {
         return { success: false, message: '취소할 예약 정보를 찾을 수 없습니다.' };
       }
-      const existing = rows[0];
       const isOwner = (String(existing.contact) === inputPin);
 
       if (!isOwner && !isAdminReq) {
         return { success: false, message: '비밀번호(PIN)가 일치하지 않습니다.' };
       }
 
-      await apiFetch(`delivery_schedules?id=eq.${cancelId}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ status: 'cancelled' })
-      });
+      await colRef().doc(String(cancelId)).update({ status: 'cancelled' });
 
       publishSyncEvent('reservation', {
         action: 'cancel',
@@ -1045,11 +968,19 @@
         updates.push({ key: 'kakao_js_key', val: String(data.kakao_js_key) });
       }
 
+      const configRows = await getSheetRows('OBAND_CONFIG');
       for (const item of updates) {
-        await apiFetch(`delivery_schedules?source_sheet=eq.OBAND_CONFIG&customer_name=eq.${item.key}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ memo_full: item.val })
-        });
+        const existing = configRows.find(r => r.customer_name === item.key);
+        if (existing) {
+          await colRef().doc(String(Number(existing.id))).update({ memo_full: item.val });
+        } else {
+          await insertRow({
+            source_sheet: 'OBAND_CONFIG',
+            customer_name: item.key,
+            memo_full: item.val,
+            status: '진행중'
+          });
+        }
       }
 
       publishSyncEvent('config', { action: 'update' });
@@ -1060,10 +991,15 @@
       };
     },
 
-    // 7. 공지사항 조회 (PIN 컬럼 contact 제외)
+    // 7. 공지사항 조회
     async getNotices() {
-      const rows = await apiFetch('delivery_schedules?select=id,driver_name,memo_full,customer_name,category,stop_order,memo_special,created_at&source_sheet=eq.OBAND_NOTICE&order=stop_order.desc,id.desc');
-      const notices = (rows || []).map(r => ({
+      const rows = await getSheetRows('OBAND_NOTICE');
+      rows.sort((a, b) => {
+        const pinDiff = Number(b.stop_order || 0) - Number(a.stop_order || 0);
+        if (pinDiff !== 0) return pinDiff;
+        return Number(b.id) - Number(a.id);
+      });
+      const notices = rows.map(r => ({
         id: r.id,
         title: r.driver_name,
         content: r.memo_full || '',
@@ -1077,7 +1013,7 @@
 
     // 8. 공지사항 등록
     async saveNotice(data) {
-      const insertPayload = {
+      await insertRow({
         source_sheet: 'OBAND_NOTICE',
         driver_name: data.title,
         customer_name: data.author || '관리자',
@@ -1085,11 +1021,8 @@
         contact: data.pin || '1234',
         stop_order: data.is_pinned ? 1 : 0,
         memo_full: data.content,
-        memo_special: getTodayString()
-      };
-      await apiFetch('delivery_schedules', {
-        method: 'POST',
-        body: JSON.stringify(insertPayload)
+        memo_special: getTodayString(),
+        status: '진행중'
       });
       publishSyncEvent('notice', { action: 'create' });
       return { success: true, message: '공지사항이 등록되었습니다.' };
@@ -1101,81 +1034,245 @@
       const inputPin = String(pin || '').trim();
       const isAdminReq = Boolean(isAdminBypass || isAdminSession());
 
-      const rows = await apiFetch(`delivery_schedules?select=id,contact&id=eq.${noticeId}&source_sheet=eq.OBAND_NOTICE`);
-      if (!rows || rows.length === 0) {
+      const existing = await getRowById(noticeId, 'OBAND_NOTICE');
+      if (!existing) {
         return { success: false, message: '삭제할 공지사항을 찾을 수 없습니다.' };
       }
-      const existing = rows[0];
       const isOwner = (String(existing.contact) === inputPin);
 
       if (!isOwner && !isAdminReq) {
         return { success: false, message: '비밀번호(PIN)가 일치하지 않습니다.' };
       }
 
-      await apiFetch(`delivery_schedules?id=eq.${noticeId}`, {
-        method: 'DELETE'
-      });
+      await colRef().doc(String(noticeId)).delete();
       publishSyncEvent('notice', { action: 'delete' });
       return { success: true, message: '공지사항이 삭제되었습니다.' };
     },
 
-    // 10. 세트리스트 조회
-    async getSetlists() {
-      const rows = await apiFetch('delivery_schedules?select=id,driver_name,customer_name,items,visit_time,contract_no,address,status,memo_full,memo_special,created_at&source_sheet=eq.OBAND_SETLIST&order=id.asc');
-      const setlists = (rows || []).map(r => ({
-        id: r.id,
-        title: r.driver_name,
-        artist: r.customer_name,
-        key_info: r.items || '',
-        tempo: r.visit_time || '',
-        sheet_url: r.contract_no || '',
-        youtube_url: r.address || '',
-        status: r.status || '연습중',
-        memo: r.memo_full || '',
-        created_at: r.memo_special || r.created_at
-      }));
+    // 10. 팀별 합주곡 선곡/투표 목록 조회
+    async getSetlists(team = null) {
+      const rows = await getSheetRows('OBAND_SETLIST');
+      const filtered = team
+        ? rows.filter(r => String(r.category || '1팀') === String(team))
+        : rows;
+      filtered.sort((a, b) => Number(a.id) - Number(b.id));
+      const setlists = filtered.map(r => {
+        const rawVotes = (r.votes && typeof r.votes === 'object' && !Array.isArray(r.votes)) ? r.votes : {};
+        const voteEntries = Object.entries(rawVotes).filter(([, v]) => Boolean(v));
+        return {
+          id: r.id,
+          team: r.category || '1팀',
+          title: r.driver_name || '',
+          artist: r.customer_name || '',
+          youtube_url: r.address || '',
+          nominator: r.danpra_storage || r.call_status || '부원',
+          nominator_username: r.call_status || '',
+          sheet_status: r.items || '없음',
+          sheet_url: r.contract_no || '',
+          status: r.status || '선곡후보',
+          memo: r.memo_full || '',
+          votes: rawVotes,
+          vote_count: voteEntries.length,
+          created_at: r.memo_special || r.created_at
+        };
+      });
       return { success: true, setlists };
     },
 
-    // 11. 세트리스트 등록
+    // 11. 팀별 합주곡 선곡 등록
     async saveSetlist(data) {
-      const insertPayload = {
+      const sessionUser = getSessionUser();
+      const team = String(data.team || '1팀').trim();
+      const title = String(data.title || '').trim();
+      const artist = String(data.artist || '').trim();
+      if (!title || !artist) {
+        return { success: false, message: '뮤지션 이름과 곡명을 모두 입력해 주세요.' };
+      }
+
+      let youtubeUrl = String(data.youtube_url || '').trim();
+      if (youtubeUrl && !/^https?:\/\//i.test(youtubeUrl)) {
+        youtubeUrl = 'https://' + youtubeUrl;
+      }
+      let sheetUrl = String(data.sheet_url || '').trim();
+      if (sheetUrl && !/^https?:\/\//i.test(sheetUrl)) {
+        sheetUrl = 'https://' + sheetUrl;
+      }
+
+      const nominator = String(data.nominator || (sessionUser && (sessionUser.display_name || sessionUser.username)) || '부원').trim();
+      const nominatorUsername = String((sessionUser && sessionUser.username) || '').trim().toLowerCase();
+      const sheetStatus = data.sheet_status === '있음' ? '있음' : '없음';
+
+      const inserted = await insertRow({
         source_sheet: 'OBAND_SETLIST',
-        driver_name: data.title,
-        customer_name: data.artist,
-        items: data.key_info || '',
-        visit_time: data.tempo || '',
-        contract_no: data.sheet_url || '',
-        address: data.youtube_url || '',
-        status: data.status || '연습중',
-        memo_full: data.memo || '',
-        memo_special: getTodayString()
-      };
-      await apiFetch('delivery_schedules', {
-        method: 'POST',
-        body: JSON.stringify(insertPayload)
+        category: team,
+        driver_name: title,
+        customer_name: artist,
+        address: youtubeUrl,
+        danpra_storage: nominator,
+        call_status: nominatorUsername,
+        items: sheetStatus,
+        contract_no: sheetUrl,
+        status: '선곡후보',
+        memo_full: String(data.memo || '').trim(),
+        memo_special: getTodayString(),
+        votes: {}
       });
-      publishSyncEvent('setlist', { action: 'create' });
-      return { success: true, message: '새 연습곡이 추가되었습니다.' };
+      publishSyncEvent('setlist', { action: 'create', team });
+      return { success: true, message: `[${team}] 새 선곡이 등록되었습니다.`, id: inserted ? inserted.id : null };
     },
 
-    // 12. 세트리스트 삭제 (관리자 계정 전용)
-    async deleteSetlist(id) {
-      if (!isAdminSession()) {
-        return { success: false, message: '관리자 계정으로만 삭제할 수 있습니다.' };
+    // 11-b. 합주곡 투표 토글 (트랜잭션으로 동시 투표 충돌 방지)
+    async toggleSetlistVote(songId) {
+      const sessionUser = getSessionUser();
+      if (!sessionUser || !sessionUser.username) {
+        return { success: false, message: '로그인 후 투표할 수 있습니다.' };
       }
-      await apiFetch(`delivery_schedules?id=eq.${Number(id)}&source_sheet=eq.OBAND_SETLIST`, {
-        method: 'DELETE'
+      const voterKey = String(sessionUser.username).trim().toLowerCase().replace(/[.#$/\[\]]/g, '_');
+      const voterName = String(sessionUser.display_name || sessionUser.username).trim();
+      const docRef = colRef().doc(String(Number(songId)));
+
+      const result = await getDb().runTransaction(async (tx) => {
+        const snap = await tx.get(docRef);
+        if (!snap.exists) {
+          return { success: false, message: '곡 정보를 찾을 수 없습니다.' };
+        }
+        const data = snap.data() || {};
+        if (data.source_sheet !== 'OBAND_SETLIST') {
+          return { success: false, message: '곡 정보를 찾을 수 없습니다.' };
+        }
+        const votes = (data.votes && typeof data.votes === 'object' && !Array.isArray(data.votes))
+          ? { ...data.votes }
+          : {};
+        let voted = false;
+        if (votes[voterKey]) {
+          delete votes[voterKey];
+          voted = false;
+        } else {
+          votes[voterKey] = { name: voterName, ts: Date.now() };
+          voted = true;
+        }
+        tx.update(docRef, { votes });
+        return {
+          success: true,
+          voted,
+          vote_count: Object.keys(votes).length,
+          team: data.category || '1팀'
+        };
       });
-      publishSyncEvent('setlist', { action: 'delete' });
-      return { success: true, message: '연습곡이 삭제되었습니다.' };
+
+      if (result.success) {
+        publishSyncEvent('setlist', { action: 'vote', songId: Number(songId), team: result.team });
+      }
+      return result;
+    },
+
+    // 12. 합주곡 삭제 (관리자 또는 선곡자 본인)
+    async deleteSetlist(id) {
+      const sessionUser = getSessionUser();
+      const existing = await getRowById(id, 'OBAND_SETLIST');
+      if (!existing) {
+        return { success: false, message: '삭제할 곡을 찾을 수 없습니다.' };
+      }
+      const isOwner = Boolean(
+        sessionUser &&
+        existing.call_status &&
+        String(existing.call_status).toLowerCase() === String(sessionUser.username || '').toLowerCase()
+      );
+      if (!isAdminSession() && !isOwner) {
+        return { success: false, message: '선곡자 본인 또는 관리자만 삭제할 수 있습니다.' };
+      }
+      await colRef().doc(String(Number(id))).delete();
+      publishSyncEvent('setlist', { action: 'delete', team: existing.category || '1팀' });
+      return { success: true, message: '선곡이 삭제되었습니다.' };
+    },
+
+    // 12-b. 팀별 PIN 잠금 상태 조회 (해시 미노출, 잠금 여부 boolean만 반환)
+    async getTeamPinStatus() {
+      try {
+        const snap = await metaRef('team_pins').get();
+        const data = snap.exists ? (snap.data() || {}) : {};
+        const locks = {};
+        Object.keys(data).forEach(team => {
+          if (data[team]) locks[team] = true;
+        });
+        return { success: true, locks };
+      } catch (err) {
+        console.warn('[ObandDB] 팀 PIN 상태 조회 실패:', err);
+        return { success: true, locks: {} };
+      }
+    },
+
+    // 12-c. 팀별 PIN 검증
+    async verifyTeamPin(team, pin) {
+      const cleanTeam = String(team || '').trim();
+      const cleanPin = String(pin || '').trim();
+      if (!/^\d{4}$/.test(cleanPin)) {
+        return { success: false, message: 'PIN 번호는 숫자 4자리로 입력해 주세요.' };
+      }
+      const snap = await metaRef('team_pins').get();
+      const data = snap.exists ? (snap.data() || {}) : {};
+      const storedHash = data[cleanTeam];
+      if (!storedHash) {
+        return { success: true, message: '잠금이 설정되지 않은 팀입니다.' };
+      }
+      if (storedHash !== hashPassword('TEAM_PIN:' + cleanTeam + ':' + cleanPin)) {
+        return { success: false, message: 'PIN 번호가 일치하지 않습니다.' };
+      }
+      return { success: true, message: '잠금이 해제되었습니다.' };
+    },
+
+    // 12-d. 팀별 PIN 설정 / 변경
+    async setTeamPin(team, newPin, currentPin = '') {
+      const cleanTeam = String(team || '').trim();
+      const cleanNewPin = String(newPin || '').trim();
+      if (!cleanTeam) {
+        return { success: false, message: '팀 정보가 올바르지 않습니다.' };
+      }
+      if (!/^\d{4}$/.test(cleanNewPin)) {
+        return { success: false, message: 'PIN 번호는 숫자 4자리로 입력해 주세요.' };
+      }
+      const docRef = metaRef('team_pins');
+      const snap = await docRef.get();
+      const data = snap.exists ? (snap.data() || {}) : {};
+      if (data[cleanTeam] && !isAdminSession()) {
+        const curHash = hashPassword('TEAM_PIN:' + cleanTeam + ':' + String(currentPin || '').trim());
+        if (data[cleanTeam] !== curHash) {
+          return { success: false, message: '기존 PIN 번호가 일치하지 않습니다.' };
+        }
+      }
+      const nextData = { ...data, [cleanTeam]: hashPassword('TEAM_PIN:' + cleanTeam + ':' + cleanNewPin) };
+      await docRef.set(nextData);
+      publishSyncEvent('setlist', { action: 'pin_update', team: cleanTeam });
+      return { success: true, message: `[${cleanTeam}] PIN 잠금이 설정되었습니다.` };
+    },
+
+    // 12-e. 팀별 PIN 잠금 해제(삭제)
+    async removeTeamPin(team, currentPin = '') {
+      const cleanTeam = String(team || '').trim();
+      const docRef = metaRef('team_pins');
+      const snap = await docRef.get();
+      const data = snap.exists ? (snap.data() || {}) : {};
+      if (!data[cleanTeam]) {
+        return { success: true, message: '이미 잠금이 해제된 팀입니다.' };
+      }
+      if (!isAdminSession()) {
+        const curHash = hashPassword('TEAM_PIN:' + cleanTeam + ':' + String(currentPin || '').trim());
+        if (data[cleanTeam] !== curHash) {
+          return { success: false, message: '기존 PIN 번호가 일치하지 않습니다.' };
+        }
+      }
+      const nextData = { ...data };
+      delete nextData[cleanTeam];
+      await docRef.set(nextData);
+      publishSyncEvent('setlist', { action: 'pin_update', team: cleanTeam });
+      return { success: true, message: `[${cleanTeam}] PIN 잠금이 해제되었습니다.` };
     },
 
     // 13. 실시간 동기화 제어 API
     connectRealtime,
     disconnectRealtime,
     publishSyncEvent,
-    isRealtimeConnected: () => Boolean(rtJoined)
+    isRealtimeConnected: () => Boolean(rtConnected)
   };
 
   window.ObandDB = ObandDB;

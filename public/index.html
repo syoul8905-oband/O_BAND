@@ -181,17 +181,41 @@
       </div>
     </main>
 
-    <!-- 3. 합주곡(세트리스트) 탭 -->
+    <!-- 3. 합주곡(팀별 선곡 & 투표) 탭 -->
     <main id="tab-setlist" class="tab-content">
       <div class="section-header">
-        <div class="section-title">🎵 합주곡 레퍼토리</div>
-        <button class="section-action-btn" onclick="openSetlistModal()">
-          <svg class="btn-plus-svg" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M8 2.5V13.5M2.5 8H13.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
-          </svg>
-          <span>곡 추가</span>
-        </button>
+        <div class="section-title">🎵 팀별 선곡 &amp; 투표</div>
+        <div class="setlist-header-btns">
+          <button type="button" class="btn-team-pin" id="btnTeamPinLock" onclick="openTeamPinModal()" title="팀 PIN 잠금 설정">
+            <span id="teamPinBtnIcon">🔓</span>
+            <span id="teamPinBtnLabel">PIN</span>
+          </button>
+          <button class="section-action-btn" id="btnAddSetlistSong" onclick="openSetlistModal()">
+            <svg class="btn-plus-svg" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M8 2.5V13.5M2.5 8H13.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+            </svg>
+            <span>선곡 추가</span>
+          </button>
+        </div>
       </div>
+
+      <!-- 팀별 선택 탭 -->
+      <div class="setlist-team-tabs" id="setlistTeamTabs">
+        <!-- JS 렌더링 -->
+      </div>
+
+      <!-- 정렬 & 보기 모드 툴바 -->
+      <div class="setlist-toolbar" id="setlistToolbar">
+        <div class="setlist-toolbar-group">
+          <button type="button" class="setlist-chip active" id="btnSortVotes" onclick="setSetlistSort('votes')">🔥 득표순</button>
+          <button type="button" class="setlist-chip" id="btnSortRecent" onclick="setSetlistSort('recent')">🕒 등록순</button>
+        </div>
+        <div class="setlist-toolbar-group">
+          <button type="button" class="setlist-chip active" id="btnViewCard" onclick="setSetlistView('card')">📱 카드</button>
+          <button type="button" class="setlist-chip" id="btnViewSheet" onclick="setSetlistView('sheet')">📋 투표표</button>
+        </div>
+      </div>
+
       <div id="setlistContainer">
         <!-- JS 렌더링 -->
       </div>
@@ -518,48 +542,82 @@
     </div>
   </div>
 
-  <!-- [모달 5] 새 곡 추가 모달 -->
+  <!-- [모달 5] 팀별 새 선곡 추가 모달 -->
   <div class="modal-overlay" id="setlistModal">
     <div class="bottom-sheet">
       <div class="sheet-header">
-        <div class="sheet-title">🎵 연습곡 추가</div>
+        <div class="sheet-title" id="setlistModalTitle">🎵 새 선곡 추가</div>
         <button type="button" class="sheet-close-btn" onclick="closeModal('setlistModal')">✕</button>
       </div>
       <form id="setlistForm" onsubmit="submitSetlist(event)">
         <div class="form-row">
           <div class="form-group">
-            <label class="form-label" for="songTitle">곡명</label>
-            <input type="text" class="form-input" id="songTitle" placeholder="예: 나는 나비" required>
+            <label class="form-label" for="songTeam">팀</label>
+            <select class="form-select" id="songTeam"></select>
           </div>
           <div class="form-group">
-            <label class="form-label" for="songArtist">아티스트</label>
-            <input type="text" class="form-input" id="songArtist" placeholder="예: YB" required>
+            <label class="form-label" for="songNominator">선곡자</label>
+            <input type="text" class="form-input" id="songNominator" placeholder="선곡자 이름" required>
           </div>
         </div>
         <div class="form-row">
           <div class="form-group">
-            <label class="form-label" for="songKey">Key (키)</label>
-            <input type="text" class="form-input" id="songKey" placeholder="예: A, 원키">
+            <label class="form-label" for="songArtist">뮤지션 이름</label>
+            <input type="text" class="form-input" id="songArtist" placeholder="예: DAY6, YB" required>
           </div>
           <div class="form-group">
-            <label class="form-label" for="songTempo">템포 (BPM)</label>
-            <input type="text" class="form-input" id="songTempo" placeholder="예: 130 BPM">
+            <label class="form-label" for="songTitle">곡명</label>
+            <input type="text" class="form-input" id="songTitle" placeholder="예: 한 페이지가 될 수 있게" required>
           </div>
         </div>
         <div class="form-group">
-          <label class="form-label" for="songYoutube">유튜브 참고 영상 링크</label>
-          <input type="url" class="form-input" id="songYoutube" placeholder="https://www.youtube.com/...">
+          <label class="form-label" for="songYoutube">유튜브 링크</label>
+          <input type="url" class="form-input" id="songYoutube" placeholder="https://youtu.be/... 또는 https://www.youtube.com/...">
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label" for="songSheetStatus">악보 유무</label>
+            <select class="form-select" id="songSheetStatus">
+              <option value="있음">있음 (O)</option>
+              <option value="없음">없음 (X)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="songSheet">악보 링크 (선택)</label>
+            <input type="url" class="form-input" id="songSheet" placeholder="악보 URL (선택)">
+          </div>
         </div>
         <div class="form-group">
-          <label class="form-label" for="songSheet">악보 / 코드 링크</label>
-          <input type="url" class="form-input" id="songSheet" placeholder="악보 또는 코드 링크 URL">
+          <label class="form-label" for="songMemo">메모 (선택)</label>
+          <input type="text" class="form-input" id="songMemo" placeholder="예: 원키, 기타 솔로 참고">
         </div>
-        <div class="form-group">
-          <label class="form-label" for="songMemo">파트별 메모</label>
-          <input type="text" class="form-input" id="songMemo" placeholder="예: 인트로 건반 솔로, 베이스 드롭">
-        </div>
-        <button type="submit" class="btn-submit">곡 등록하기</button>
+        <button type="submit" class="btn-submit">🎵 선곡 등록하기</button>
       </form>
+    </div>
+  </div>
+
+  <!-- [모달 5-b] 팀별 PIN 잠금 설정/해제 모달 -->
+  <div class="modal-overlay" id="teamPinModal">
+    <div class="bottom-sheet">
+      <div class="sheet-header">
+        <div class="sheet-title" id="teamPinModalTitle">🔒 팀 PIN 잠금 설정</div>
+        <button type="button" class="sheet-close-btn" onclick="closeModal('teamPinModal')">✕</button>
+      </div>
+      <div id="teamPinStatusDesc" class="team-pin-status-desc"></div>
+      <form id="teamPinForm" onsubmit="submitTeamPinForm(event)">
+        <div class="form-group" id="teamPinCurrentGroup" style="display:none;">
+          <label class="form-label" for="teamPinCurrent">현재 PIN 번호 (4자리)</label>
+          <input type="password" inputmode="numeric" maxlength="4" pattern="\d{4}" class="form-input" id="teamPinCurrent" placeholder="기존 숫자 4자리">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="teamPinNew">새 PIN 번호 (숫자 4자리)</label>
+          <input type="password" inputmode="numeric" maxlength="4" pattern="\d{4}" class="form-input" id="teamPinNew" placeholder="숫자 4자리 입력 (예: 1234)" required>
+        </div>
+        <button type="submit" class="btn-submit">🔒 PIN 잠금 저장</button>
+      </form>
+      <button type="button" class="btn-danger-outline" id="btnRemoveTeamPin" style="display:none; margin-top:10px; width:100%;" onclick="handleRemoveTeamPin()">
+        🔓 이 팀의 PIN 잠금 해제
+      </button>
     </div>
   </div>
 
@@ -844,8 +902,10 @@
 
   <!-- 카카오톡 공식 공유 JavaScript SDK -->
   <script src="https://t1.kakaocdn.net/kakao_js_sdk/2.7.4/kakao.min.js"></script>
-  <!-- Supabase 클라이언트 설정 및 직결 데이터 계층 (0.05초 즉시 로딩, 0초 절전모드) -->
-  <script src="js/supabase-config.js"></script>
+  <!-- Firebase SDK (App + Cloud Firestore Compat) & 오뺀 직결 데이터 계층 -->
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+  <script src="js/firebase-config.js"></script>
   <script src="js/oband-db.js"></script>
   <script src="app.js"></script>
 </body>

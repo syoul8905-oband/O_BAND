@@ -2850,3 +2850,383 @@ body {
 
 
 
+
+/* =========================================================================
+   팀별 합주곡 선곡 & 투표 + 팀별 PIN 잠금 UI 스타일
+   ========================================================================= */
+.setlist-header-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn-team-pin {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-light);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-sub);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.btn-team-pin.is-locked {
+  border-color: rgba(250, 204, 21, 0.5);
+  background: rgba(250, 204, 21, 0.14);
+  color: #fde047;
+}
+
+.setlist-team-tabs {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 2px 0 10px;
+  margin-bottom: 8px;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.setlist-team-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.setlist-team-pill {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--border-light);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-sub);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.18s ease;
+}
+
+.setlist-team-pill.active {
+  background: linear-gradient(135deg, #7928ca 0%, #ff0080 100%);
+  border-color: transparent;
+  color: #fff;
+  box-shadow: 0 4px 12px rgba(121, 40, 202, 0.35);
+}
+
+.setlist-team-pill .team-count-dot {
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.setlist-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.setlist-toolbar-group {
+  display: flex;
+  gap: 5px;
+}
+
+.setlist-chip {
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-light);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-sub);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.setlist-chip.active {
+  background: rgba(0, 223, 216, 0.16);
+  border-color: rgba(0, 223, 216, 0.45);
+  color: var(--accent-cyan);
+}
+
+/* 팀 PIN 잠금 게이트 */
+.setlist-lock-box {
+  background: var(--bg-card);
+  border: 1px solid rgba(250, 204, 21, 0.35);
+  border-radius: 16px;
+  padding: 28px 20px;
+  text-align: center;
+  margin-top: 8px;
+}
+
+.setlist-lock-icon {
+  font-size: 38px;
+  margin-bottom: 10px;
+}
+
+.setlist-lock-title {
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--text-main);
+  margin-bottom: 6px;
+}
+
+.setlist-lock-desc {
+  font-size: 12.5px;
+  color: var(--text-sub);
+  margin-bottom: 16px;
+  line-height: 1.5;
+}
+
+.setlist-lock-form {
+  display: flex;
+  gap: 8px;
+  max-width: 260px;
+  margin: 0 auto;
+}
+
+.setlist-lock-input {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  font-size: 18px;
+  letter-spacing: 6px;
+  font-weight: 800;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-light);
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text-main);
+}
+
+.setlist-lock-error {
+  margin-top: 10px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #fb7185;
+}
+
+.team-pin-status-desc {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-light);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  color: var(--text-sub);
+  margin-bottom: 14px;
+  line-height: 1.5;
+}
+
+.btn-danger-outline {
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(251, 113, 133, 0.5);
+  background: rgba(251, 113, 133, 0.12);
+  color: #fda4af;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+/* 카드형 선곡 & 투표 카드 */
+.setlist-vote-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-light);
+  border-radius: 14px;
+  padding: 14px;
+  margin-bottom: 10px;
+  transition: border-color 0.2s ease;
+}
+
+.setlist-vote-card.is-top-voted {
+  border-color: rgba(250, 204, 21, 0.5);
+  box-shadow: 0 4px 16px rgba(250, 204, 21, 0.08);
+}
+
+.setlist-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.setlist-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.setlist-vote-box {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.btn-vote-toggle {
+  min-width: 64px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-main);
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1.25;
+  transition: all 0.18s ease;
+}
+
+.btn-vote-toggle.voted {
+  background: linear-gradient(135deg, #ef4444 0%, #f97316 100%);
+  border-color: transparent;
+  color: #fff;
+  box-shadow: 0 4px 12px rgba(239, 68, 68, 0.35);
+}
+
+.btn-vote-toggle .vote-num {
+  font-size: 15px;
+  font-weight: 900;
+}
+
+.setlist-voters-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.voter-chip {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.15);
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.3);
+}
+
+.voter-chip.is-me {
+  background: rgba(0, 223, 216, 0.18);
+  color: var(--accent-cyan);
+  border-color: rgba(0, 223, 216, 0.45);
+}
+
+.setlist-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.btn-youtube-direct {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 11px;
+  border-radius: 8px;
+  background: rgba(239, 68, 68, 0.18);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #fca5a5;
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+/* 시트형 투표 현황표 (첨부 스크린샷 레이아웃 반영, 내부 스크롤로 360px overflow-x 방어) */
+.setlist-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border-radius: 12px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-card);
+  -webkit-overflow-scrolling: touch;
+}
+
+.setlist-sheet-table {
+  width: 100%;
+  min-width: 560px;
+  border-collapse: collapse;
+  font-size: 12px;
+  text-align: center;
+}
+
+.setlist-sheet-table th,
+.setlist-sheet-table td {
+  padding: 8px 7px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  vertical-align: middle;
+}
+
+.setlist-sheet-table thead tr.sheet-banner-row th.vote-guide-banner {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fecaca;
+  font-weight: 800;
+  font-size: 11.5px;
+}
+
+.setlist-sheet-table thead th.col-info {
+  background: rgba(254, 240, 138, 0.16);
+  color: #fef08a;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.setlist-sheet-table thead th.col-vote-head {
+  background: #dc2626;
+  color: #fff;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.setlist-sheet-table thead th.col-total-head {
+  background: #b91c1c;
+  color: #fff;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
+.setlist-sheet-table td.cell-left {
+  text-align: left;
+}
+
+.setlist-sheet-table td.cell-total {
+  font-size: 14px;
+  font-weight: 900;
+  color: #fde047;
+  background: rgba(250, 204, 21, 0.08);
+}
+
+.btn-sheet-vote-cell {
+  width: 34px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-dim);
+  font-weight: 900;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.btn-sheet-vote-cell.voted {
+  background: #ef4444;
+  border-color: #f87171;
+  color: #fff;
+}
