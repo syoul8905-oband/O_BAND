@@ -867,6 +867,17 @@ async function goToToday() {
 }
 
 // 4. 선택된 날짜 상세 타임라인 렌더링
+function canManageReservation(r) {
+  if (!currentUser || !r) return false;
+  if (currentUser.role === 'admin' || currentUser.role === 'staff') return true;
+  const uname = String(currentUser.username || '').trim().toLowerCase();
+  const dname = String(currentUser.display_name || '').trim().toLowerCase();
+  const creator = String(r.created_by || '').trim().toLowerCase();
+  if (creator) return creator === uname;
+  const memberName = String(r.member_name || '').trim().toLowerCase();
+  return Boolean(memberName && (memberName === uname || (dname && memberName === dname)));
+}
+
 function renderDayTimeline(dateStr) {
   const info = formatDateDisplay(dateStr);
   const dayRes = monthReservations.filter(r => r.res_date === dateStr && r.status !== 'cancelled');
@@ -949,18 +960,14 @@ function renderDayTimeline(dateStr) {
           <button type="button" class="btn-share-icon" onclick="shareReservationById(${r.id})">
             💬 공유
           </button>
-          <button type="button" class="btn-edit-res" onclick="openEditBookingModal(${r.id})">
-            ✏️ 수정
-          </button>
-          ${isAdmin ? `
-            <button class="btn-force-cancel" onclick="adminForceCancel(${r.id}, '${r.start_time}~${r.end_time}', '${escapeHtml(r.member_name)}')">
-              👑 강제취소
+          ${canManageReservation(r) ? `
+            <button type="button" class="btn-edit-res" onclick="openEditBookingModal(${r.id})">
+              ✏️ 수정
             </button>
-          ` : `
-            <button class="btn-cancel-res" onclick="openCancelModal(${r.id}, '${r.start_time}~${r.end_time}', '${escapeHtml(r.member_name)}')">
-              취소
+            <button class="${isAdmin ? 'btn-force-cancel' : 'btn-cancel-res'}" onclick="openCancelModal(${r.id}, '${r.start_time}~${r.end_time}', '${escapeHtml(r.member_name)}')">
+              ${isAdmin ? '👑 취소' : (currentUser && currentUser.role === 'staff' ? '⭐ 취소' : '취소')}
             </button>
-          `}
+          ` : ''}
         </div>
       </div>
       ${r.purpose ? `<div class="timeline-sub">💡 ${escapeHtml(r.purpose)}</div>` : ''}
@@ -1294,31 +1301,17 @@ function openBookingModalForSelectedDate() {
   const editIdEl = document.getElementById('editBookingId');
   const titleEl = document.getElementById('bookingModalTitle');
   const noticeEl = document.getElementById('editBookingNotice');
-  const pinLabelEl = document.getElementById('bookingPinLabel');
-  const pinInputEl = document.getElementById('bookPin');
   const submitBtnEl = document.getElementById('btnSubmitBooking');
 
   if (editIdEl) editIdEl.value = '';
   if (titleEl) titleEl.textContent = '🎸 합주실 예약 등록';
   if (noticeEl) noticeEl.style.display = 'none';
-  if (pinLabelEl) {
-    pinLabelEl.textContent = isAdmin
-      ? '👑 관리자 예약 비밀번호 (생략 시 0000 자동 처리)'
-      : '🔒 본인 확인 비밀번호 (PIN 숫자 4자리)';
-  }
-  if (pinInputEl) {
-    pinInputEl.required = !isAdmin;
-    pinInputEl.value = '';
-    pinInputEl.placeholder = isAdmin
-      ? '생략 가능 (필요 시 4자리 숫자 입력)'
-      : '수정·취소 시 사용할 숫자 4자리';
-  }
   if (submitBtnEl) submitBtnEl.textContent = '예약 완료하기';
 
   document.getElementById('bookDate').value = selectedDate;
   const memberNameEl = document.getElementById('bookMemberName');
   if (memberNameEl) {
-    memberNameEl.value = (currentUser && currentUser.username) ? currentUser.username : '';
+    memberNameEl.value = (currentUser && (currentUser.display_name || currentUser.username)) || '';
   }
   
   renderTeamOptions();
@@ -1338,31 +1331,19 @@ function openEditBookingModal(id) {
     alert('수정할 예약 정보를 찾을 수 없습니다.');
     return;
   }
+  if (!canManageReservation(r)) {
+    alert('본인이 등록한 예약만 수정할 수 있습니다. (관리자·운영진 제외)');
+    return;
+  }
 
   const editIdEl = document.getElementById('editBookingId');
   const titleEl = document.getElementById('bookingModalTitle');
   const noticeEl = document.getElementById('editBookingNotice');
-  const pinLabelEl = document.getElementById('bookingPinLabel');
-  const pinInputEl = document.getElementById('bookPin');
   const submitBtnEl = document.getElementById('btnSubmitBooking');
 
   if (editIdEl) editIdEl.value = String(r.id);
   if (titleEl) titleEl.textContent = '✏️ 합주실 예약 내용 수정';
-  if (noticeEl) {
-    noticeEl.style.display = isAdmin ? 'none' : 'block';
-  }
-  if (pinLabelEl) {
-    pinLabelEl.textContent = isAdmin
-      ? '👑 관리자 권한 수정 (PIN 생략 가능)'
-      : '🔑 예약 시 등록한 4자리 비밀번호(PIN) 입력';
-  }
-  if (pinInputEl) {
-    pinInputEl.required = !isAdmin;
-    pinInputEl.value = '';
-    pinInputEl.placeholder = isAdmin
-      ? '관리자 로그인 상태 (PIN 없이 바로 수정 가능)'
-      : '예약 시 설정한 숫자 4자리 입력';
-  }
+  if (noticeEl) noticeEl.style.display = 'none';
   if (submitBtnEl) submitBtnEl.textContent = '✏️ 예약 수정 완료하기';
 
   document.getElementById('bookDate').value = r.res_date;
@@ -1396,10 +1377,6 @@ async function submitBooking(e) {
   const editIdEl = document.getElementById('editBookingId');
   const editId = editIdEl ? editIdEl.value.trim() : '';
   const isEditMode = Boolean(editId);
-  let pinVal = document.getElementById('bookPin').value.trim();
-  if (isAdmin && !pinVal) {
-    pinVal = '0000';
-  }
 
   const body = {
     res_date: document.getElementById('bookDate').value,
@@ -1409,7 +1386,6 @@ async function submitBooking(e) {
     band_team: selectedTeam === '__custom__' ? '전체합주' : selectedTeam,
     part: '합주',
     purpose: '',
-    pin: pinVal,
     isAdminBypass: isAdmin
   };
 
@@ -1504,10 +1480,14 @@ async function submitBooking(e) {
   }
 }
 
-// 7. 예약 취소 모달 및 제출
+// 7. 예약 취소 모달 및 제출 (PIN 없이 등록자 본인·관리자·운영진 원터치 취소)
 function openCancelModal(id, timeRange, name) {
+  const r = monthReservations.find(item => Number(item.id) === Number(id));
+  if (r && !canManageReservation(r)) {
+    alert('본인이 등록한 예약만 취소할 수 있습니다. (관리자·운영진 제외)');
+    return;
+  }
   document.getElementById('cancelResId').value = id;
-  document.getElementById('cancelPin').value = '';
   document.getElementById('cancelTargetDesc').textContent = `[${selectedDate} ${timeRange}] ${name}님의 예약을 취소하시겠습니까?`;
   openModal('cancelModal');
 }
@@ -1515,17 +1495,16 @@ function openCancelModal(id, timeRange, name) {
 async function submitCancel(e) {
   e.preventDefault();
   const id = document.getElementById('cancelResId').value;
-  const pin = document.getElementById('cancelPin').value.trim();
 
   try {
     let result;
     if (window.ObandDB) {
-      result = await window.ObandDB.cancelBooking(id, pin);
+      result = await window.ObandDB.cancelBooking(id, '', isAdmin);
     } else {
       const res = await fetch(`${API_BASE}/api/reservations/cancel`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: Number(id), pin: pin })
+        body: JSON.stringify({ id: Number(id) })
       });
       result = await res.json();
     }

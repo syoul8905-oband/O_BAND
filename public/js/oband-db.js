@@ -102,6 +102,24 @@
     return Boolean(user && user.role === 'admin');
   }
 
+  function isAdminOrStaffSession() {
+    const user = getSessionUser();
+    return Boolean(user && (user.role === 'admin' || user.role === 'staff'));
+  }
+
+  function isReservationOwner(row, user) {
+    if (!row || !user || !user.username) return false;
+    const uname = String(user.username).trim().toLowerCase();
+    const dname = String(user.display_name || '').trim().toLowerCase();
+    const creator = String(row.call_status || '').trim().toLowerCase();
+    if (creator) {
+      return creator === uname;
+    }
+    // 구 예약(등록자 ID 미기록) 호환: 예약자명 일치 시 본인 인정
+    const memberName = String(row.customer_name || '').trim().toLowerCase();
+    return Boolean(memberName && (memberName === uname || (dname && memberName === dname)));
+  }
+
   function getKstDate() {
     return new Date(Date.now() + 9 * 3600 * 1000);
   }
@@ -711,6 +729,7 @@
         band_team: r.driver_name || '전체합주',
         part: r.items || '합주',
         purpose: r.memo_special || '',
+        created_by: r.call_status || '',
         created_at: r.created_at,
         status: r.status || 'confirmed'
       }));
@@ -721,8 +740,13 @@
       };
     },
 
-    // 3. 예약 등록 및 수정 (isEditMode 분기 처리 & 관리자 세션 권한 반영)
+    // 3. 예약 등록 및 수정 (로그인 아이디 기반 소유권 + 관리자/운영진 권한)
     async saveBooking(data) {
+      const sessionUser = getSessionUser();
+      if (!sessionUser || !sessionUser.username) {
+        return { success: false, message: '로그인 후 예약을 등록·수정할 수 있습니다.' };
+      }
+
       const res_date = data.res_date;
       const start_time = data.start_time;
       const end_time = data.end_time;
@@ -731,23 +755,16 @@
       const part = (data.part || '합주').trim();
       const purpose = (data.purpose || '').trim();
       const isAdminReq = Boolean(data.isAdminBypass || isAdminSession());
-      let pin = String(data.pin || '').trim();
-      if (isAdminReq && !pin) {
-        pin = '0000';
-      }
+      const canManageAll = Boolean(isAdminReq || isAdminOrStaffSession());
       const isEditMode = Boolean(data.id);
       const editId = data.id ? Number(data.id) : null;
 
-      if (!res_date || !start_time || !end_time || !member_name || (!isAdminReq && !pin)) {
-        return { success: false, message: '날짜, 시작/종료 시간, 예약자명, 4자리 비밀번호(PIN)는 필수입니다.' };
+      if (!res_date || !start_time || !end_time || !member_name) {
+        return { success: false, message: '날짜, 시작/종료 시간, 예약자명은 필수입니다.' };
       }
 
       if (start_time >= end_time) {
         return { success: false, message: '종료 시간은 시작 시간보다 늦어야 합니다.' };
-      }
-
-      if (!isAdminReq && (pin.length !== 4 || !/^\d{4}$/.test(pin))) {
-        return { success: false, message: '비밀번호(PIN)는 숫자 4자리로 입력해 주세요.' };
       }
 
       // 최신 예약 윈도우 조회
@@ -767,7 +784,7 @@
         }
       }
 
-      // 수정 모드인 경우: 기존 예약의 PIN 일치 여부 확인 (관리자는 우회)
+      // 수정 모드인 경우: 등록한 본인 아이디 또는 관리자·운영진 권한 검증
       let existingRecordForRollback = null;
       if (isEditMode) {
         const existing = await getRowById(editId, 'OBAND_RESERVATION');
@@ -778,9 +795,9 @@
         if (existing.status === 'cancelled') {
           return { success: false, message: '이미 취소된 예약은 수정할 수 없습니다.' };
         }
-        const isOwner = (String(existing.contact) === pin);
-        if (!isOwner && !isAdminReq) {
-          return { success: false, status: 403, message: '비밀번호(PIN)가 일치하지 않습니다. 등록 시 입력한 4자리 숫자를 입력해 주세요.' };
+        const isOwner = isReservationOwner(existing, sessionUser);
+        if (!isOwner && !canManageAll) {
+          return { success: false, status: 403, message: '본인이 등록한 예약만 수정할 수 있습니다. (관리자·운영진 제외)' };
         }
       }
 
@@ -873,7 +890,8 @@
           customer_name: member_name,
           driver_name: band_team,
           items: part,
-          contact: pin,
+          contact: '',
+          call_status: String(sessionUser.username).trim().toLowerCase(),
           status: 'confirmed',
           memo_special: purpose
         });
@@ -918,24 +936,27 @@
       }
     },
 
-    // 4. 예약 취소
-    async cancelBooking(id, pin, isAdminBypass = false) {
+    // 4. 예약 취소 (등록한 본인 아이디 또는 관리자·운영진 권한)
+    async cancelBooking(id, pin = '', isAdminBypass = false) {
       const cancelId = Number(id);
-      const inputPin = String(pin || '').trim();
-      const isAdminReq = Boolean(isAdminBypass || isAdminSession());
+      const sessionUser = getSessionUser();
+      const canManageAll = Boolean(isAdminBypass || isAdminOrStaffSession());
 
-      if (!cancelId || (!isAdminReq && !inputPin)) {
-        return { success: false, message: '예약 ID와 비밀번호(PIN)를 입력해 주세요.' };
+      if (!cancelId) {
+        return { success: false, message: '취소할 예약 ID가 올바르지 않습니다.' };
+      }
+      if (!sessionUser && !canManageAll) {
+        return { success: false, message: '로그인 후 예약을 취소할 수 있습니다.' };
       }
 
       const existing = await getRowById(cancelId, 'OBAND_RESERVATION');
       if (!existing) {
         return { success: false, message: '취소할 예약 정보를 찾을 수 없습니다.' };
       }
-      const isOwner = (String(existing.contact) === inputPin);
+      const isOwner = isReservationOwner(existing, sessionUser);
 
-      if (!isOwner && !isAdminReq) {
-        return { success: false, message: '비밀번호(PIN)가 일치하지 않습니다.' };
+      if (!isOwner && !canManageAll) {
+        return { success: false, status: 403, message: '본인이 등록한 예약만 취소할 수 있습니다. (관리자·운영진 제외)' };
       }
 
       await colRef().doc(String(cancelId)).update({ status: 'cancelled' });
