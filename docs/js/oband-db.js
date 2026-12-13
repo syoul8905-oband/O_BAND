@@ -359,8 +359,15 @@
 
       await ObandDB.ensureDefaultAdmin();
 
-      const allUsers = await getSheetRows('OBAND_USERS');
-      const account = allUsers.find(r => String(r.customer_name || '').trim().toLowerCase() === cleanId);
+      const userSnap = await colRef().where('customer_name', '==', cleanId).get();
+      let account = userSnap.docs
+        .map(docToRow)
+        .find(r => r.source_sheet === 'OBAND_USERS');
+      if (!account) {
+        // 대소문자 혼합 저장된 기존 계정 호환 폴백
+        const allUsers = await getSheetRows('OBAND_USERS');
+        account = allUsers.find(r => String(r.customer_name || '').trim().toLowerCase() === cleanId);
+      }
 
       if (!account) {
         return { success: false, message: '아이디 또는 비밀번호가 일치하지 않습니다.' };
@@ -1049,12 +1056,17 @@
       return { success: true, message: '공지사항이 삭제되었습니다.' };
     },
 
-    // 10. 팀별 합주곡 선곡/투표 목록 조회
+    // 10. 팀별 합주곡 선곡/투표 목록 조회 (팀 지정 시 단일 category 필터로 해당 팀만 읽어 쿼터 절감)
     async getSetlists(team = null) {
-      const rows = await getSheetRows('OBAND_SETLIST');
-      const filtered = team
-        ? rows.filter(r => String(r.category || '1팀') === String(team))
-        : rows;
+      let filtered;
+      if (team) {
+        const snap = await colRef().where('category', '==', String(team)).get();
+        filtered = snap.docs
+          .map(docToRow)
+          .filter(r => r.source_sheet === 'OBAND_SETLIST');
+      } else {
+        filtered = await getSheetRows('OBAND_SETLIST');
+      }
       filtered.sort((a, b) => Number(a.id) - Number(b.id));
       const setlists = filtered.map(r => {
         const rawVotes = (r.votes && typeof r.votes === 'object' && !Array.isArray(r.votes)) ? r.votes : {};
@@ -1155,6 +1167,7 @@
         return {
           success: true,
           voted,
+          votes,
           vote_count: Object.keys(votes).length,
           team: data.category || '1팀'
         };

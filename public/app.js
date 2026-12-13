@@ -310,7 +310,7 @@ async function enterAuthenticatedApp() {
   // 3. 실시간 Broadcast 동기화 시작 및 기타 탭 데이터 백그라운드 프리로드
   startRealtimeSync();
   loadNotices();
-  loadSetlists();
+  // 합주곡은 탭 진입 시 지연 로딩하여 초기 접속 읽기 쿼터 절감
 }
 
 // 앱 시작 즉시 초기화 (로그인 게이트 우선 검사)
@@ -678,11 +678,30 @@ function handleRealtimeSyncEvent(ev) {
         silent: false,
         notifyText: buildRemoteSyncToast(ev)
       });
-    }, 80);
+    }, 1200);
   } else if (ev.kind === 'notice') {
     syncLiveAppData({ source: 'notice', silent: false, notifyText: '📢 공지사항이 실시간 업데이트되었습니다.' });
   } else if (ev.kind === 'setlist') {
-    syncLiveAppData({ source: 'setlist', silent: false, notifyText: '🎵 합주곡 목록이 실시간 업데이트되었습니다.' });
+    const isSetlistTabActive = Boolean(document.getElementById('tab-setlist')?.classList.contains('active'));
+    if (!isSetlistTabActive) {
+      setlistDirtyTeams.add(ev.team || '*');
+      return;
+    }
+    if (ev.action === 'pin_update') {
+      loadTeamPinStatusOnly().then(() => {
+        renderSetlistTeamTabs();
+        renderCurrentTeamSetlist();
+      });
+      return;
+    }
+    if (ev.team && activeSetlistTeam && ev.team !== activeSetlistTeam) {
+      setlistDirtyTeams.add(ev.team);
+      return;
+    }
+    if (setlistSyncDebounceTimer) clearTimeout(setlistSyncDebounceTimer);
+    setlistSyncDebounceTimer = setTimeout(() => {
+      syncLiveAppData({ source: 'setlist', silent: false, notifyText: `🎵 [${activeSetlistTeam || '팀'}] 선곡/투표가 실시간 반영되었습니다.` });
+    }, 1500);
   } else if (ev.kind === 'config') {
     syncLiveAppData({ source: 'config', silent: false, notifyText: '⚙️ 예약 운영 설정이 실시간 반영되었습니다.' });
   } else if (ev.kind === 'reconnected') {
@@ -2178,12 +2197,15 @@ async function adminForceCancel(id, timeRange, name) {
   }
 }
 
-// 10. 팀별 합주곡 선곡 & 투표 + 팀별 PIN 잠금 시스템
+// 10. 팀별 합주곡 선곡 & 투표 + 팀별 PIN 잠금 시스템 (팀 단위 지연 조회 + 디바운스 쿼터 최적화)
 let activeSetlistTeam = null;
 let setlistSortMode = 'votes'; // 'votes' | 'recent'
 let setlistViewMode = 'card';  // 'card' | 'sheet'
-let cachedAllSetlists = [];
+let cachedTeamSetlists = {};   // { [team]: Array<song> }
 let cachedTeamLocks = {};
+let teamLocksLoaded = false;
+let setlistSyncDebounceTimer = null;
+const setlistDirtyTeams = new Set();
 
 function getSetlistTeamList() {
   const raw = (bookingWindow && bookingWindow.quick_teams)
@@ -2232,10 +2254,25 @@ function normalizeExternalUrl(url) {
   return 'https://' + u;
 }
 
-function selectSetlistTeam(team) {
+async function loadTeamPinStatusOnly() {
+  if (!window.ObandDB || !window.ObandDB.getTeamPinStatus) return;
+  try {
+    const pinRes = await window.ObandDB.getTeamPinStatus();
+    cachedTeamLocks = (pinRes && pinRes.locks) ? pinRes.locks : {};
+    teamLocksLoaded = true;
+  } catch (err) {
+    console.warn('팀 PIN 상태 로드 실패:', err);
+  }
+}
+
+async function selectSetlistTeam(team) {
   activeSetlistTeam = team;
   renderSetlistTeamTabs();
-  renderCurrentTeamSetlist();
+  if (!cachedTeamSetlists[team] || setlistDirtyTeams.has(team) || setlistDirtyTeams.has('*')) {
+    await loadSetlists(team, { refreshLocks: !teamLocksLoaded });
+  } else {
+    renderCurrentTeamSetlist();
+  }
 }
 
 function setSetlistSort(mode) {
@@ -2264,20 +2301,15 @@ function renderSetlistTeamTabs() {
     activeSetlistTeam = teams[0];
   }
 
-  const countByTeam = {};
-  cachedAllSetlists.forEach(s => {
-    const t = s.team || '1팀';
-    countByTeam[t] = (countByTeam[t] || 0) + 1;
-  });
-
   tabsEl.innerHTML = teams.map(team => {
     const locked = Boolean(cachedTeamLocks[team]);
     const isActive = team === activeSetlistTeam;
-    const cnt = countByTeam[team] || 0;
+    const loadedList = cachedTeamSetlists[team];
+    const cntText = Array.isArray(loadedList) ? ` (${loadedList.length})` : '';
     return `
       <button type="button" class="setlist-team-pill ${isActive ? 'active' : ''}" onclick="selectSetlistTeam('${escapeHtml(team)}')">
         <span>${locked ? '🔒' : '🎸'} ${escapeHtml(team)}</span>
-        <span class="team-count-dot">(${cnt})</span>
+        ${cntText ? `<span class="team-count-dot">${cntText}</span>` : ''}
       </button>
     `;
   }).join('');
@@ -2292,25 +2324,37 @@ function renderSetlistTeamTabs() {
   if (pinLabel) pinLabel.textContent = isCurLocked ? 'PIN 잠금됨' : 'PIN 잠금';
 }
 
-async function loadSetlists() {
+async function loadSetlists(targetTeam = null, opts = {}) {
   const container = document.getElementById('setlistContainer');
   if (!container) return;
+  const teams = getSetlistTeamList();
+  const team = targetTeam || activeSetlistTeam || teams[0];
+  activeSetlistTeam = team;
+
   try {
+    const needLocks = opts.refreshLocks || !teamLocksLoaded;
     let data;
-    let pinRes = { success: true, locks: {} };
     if (window.ObandDB) {
-      [data, pinRes] = await Promise.all([
-        window.ObandDB.getSetlists(),
-        window.ObandDB.getTeamPinStatus ? window.ObandDB.getTeamPinStatus() : Promise.resolve({ success: true, locks: {} })
-      ]);
+      if (needLocks) {
+        const [setRes, pinRes] = await Promise.all([
+          window.ObandDB.getSetlists(team),
+          window.ObandDB.getTeamPinStatus ? window.ObandDB.getTeamPinStatus() : Promise.resolve({ success: true, locks: {} })
+        ]);
+        data = setRes;
+        cachedTeamLocks = (pinRes && pinRes.locks) ? pinRes.locks : {};
+        teamLocksLoaded = true;
+      } else {
+        data = await window.ObandDB.getSetlists(team);
+      }
     } else {
       const res = await fetch(`${API_BASE}/api/setlists`);
       data = await res.json();
     }
     if (!data.success) throw new Error(data.message);
 
-    cachedAllSetlists = data.setlists || [];
-    cachedTeamLocks = (pinRes && pinRes.locks) ? pinRes.locks : {};
+    cachedTeamSetlists[team] = data.setlists || [];
+    setlistDirtyTeams.delete(team);
+    setlistDirtyTeams.delete('*');
     renderSetlistTeamTabs();
     renderCurrentTeamSetlist();
   } catch (err) {
@@ -2348,9 +2392,7 @@ function renderCurrentTeamSetlist() {
   if (toolbar) toolbar.style.display = 'flex';
   if (addBtn) addBtn.style.display = '';
 
-  const songs = cachedAllSetlists
-    .filter(s => String(s.team || '1팀') === String(team))
-    .slice();
+  const songs = (cachedTeamSetlists[team] || []).slice();
 
   if (setlistSortMode === 'votes') {
     songs.sort((a, b) => (b.vote_count || 0) - (a.vote_count || 0) || Number(a.id) - Number(b.id));
@@ -2499,8 +2541,20 @@ async function toggleVoteSetlist(songId) {
       alert((res && res.message) || '투표 처리 실패');
       return;
     }
+    // 본인 화면은 전체 재조회 없이 로컬 캐시 즉시 반영 (추가 Firestore 읽기 0건)
+    const team = res.team || activeSetlistTeam || getSetlistTeamList()[0];
+    const list = cachedTeamSetlists[team];
+    if (Array.isArray(list)) {
+      const target = list.find(s => Number(s.id) === Number(songId));
+      if (target) {
+        target.votes = res.votes || target.votes || {};
+        target.vote_count = Number(res.vote_count || 0);
+      }
+      renderCurrentTeamSetlist();
+    } else {
+      await loadSetlists(team);
+    }
     showToast(res.voted ? '👍 1표 투표 완료!' : '투표가 취소되었습니다.');
-    await loadSetlists();
   } catch (err) {
     alert(`투표 오류: ${err.message}`);
   }
@@ -2576,7 +2630,7 @@ async function submitTeamPinForm(e) {
     markTeamUnlockedInSession(team);
     closeModal('teamPinModal');
     showToast(`🔒 ${res.message}`);
-    await loadSetlists();
+    await loadSetlists(team, { refreshLocks: true });
   } catch (err) {
     alert(`오류: ${err.message}`);
   }
@@ -2595,7 +2649,7 @@ async function handleRemoveTeamPin() {
     }
     closeModal('teamPinModal');
     showToast(`🔓 ${res.message}`);
-    await loadSetlists();
+    await loadSetlists(team, { refreshLocks: true });
   } catch (err) {
     alert(`오류: ${err.message}`);
   }
@@ -2690,6 +2744,15 @@ function switchTab(tabId, element) {
   if (target) target.classList.add('active');
   if (element) element.classList.add('active');
 
+  if (tabId === 'tab-setlist') {
+    const team = activeSetlistTeam || getSetlistTeamList()[0];
+    if (!cachedTeamSetlists[team] || setlistDirtyTeams.has(team) || setlistDirtyTeams.has('*')) {
+      loadSetlists(team, { refreshLocks: !teamLocksLoaded });
+    } else {
+      renderSetlistTeamTabs();
+      renderCurrentTeamSetlist();
+    }
+  }
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
