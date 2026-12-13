@@ -488,14 +488,15 @@
     </div>
   </div>
 
-  <!-- [모달 4] 새 공지 작성 모달 -->
+  <!-- [모달 4] 공지사항 작성/수정 모달 -->
   <div class="modal-overlay" id="noticeModal">
     <div class="bottom-sheet">
       <div class="sheet-header">
-        <div class="sheet-title">📢 새 공지사항 등록</div>
+        <div class="sheet-title" id="noticeModalTitle">📢 새 공지사항 등록</div>
         <button type="button" class="sheet-close-btn" onclick="closeModal('noticeModal')">✕</button>
       </div>
       <form id="noticeForm" onsubmit="submitNotice(event)">
+        <input type="hidden" id="editNoticeId" value="">
         <div class="form-group">
           <label class="form-label" for="noticeCategory">분류</label>
           <select class="form-select" id="noticeCategory">
@@ -519,16 +520,16 @@
             <label class="form-label" for="noticeAuthor">작성자</label>
             <input type="text" class="form-input" id="noticeAuthor" placeholder="예: 밴드장" required>
           </div>
-          <div class="form-group">
-            <label class="form-label" for="noticePin">작성자 PIN (4자리)</label>
-            <input type="password" inputmode="numeric" maxlength="4" pattern="\d{4}" class="form-input" id="noticePin" placeholder="삭제용 4자리" required>
+          <div class="form-group" id="noticePinGroup" style="display:none;">
+            <label class="form-label" for="noticePin">작성자 PIN (선택)</label>
+            <input type="password" inputmode="numeric" maxlength="4" class="form-input" id="noticePin" placeholder="선택">
           </div>
         </div>
         <div class="form-group" style="display:flex; align-items:center; gap:8px;">
           <input type="checkbox" id="noticeIsPinned" style="width:18px; height:18px; accent-color:var(--accent-purple);">
           <label for="noticeIsPinned" style="font-size:13px; font-weight:700;">상단 중요 공지로 고정 (PIN)</label>
         </div>
-        <button type="submit" class="btn-submit">공지 등록하기</button>
+        <button type="submit" class="btn-submit" id="btnSubmitNotice">공지 등록하기</button>
       </form>
     </div>
   </div>

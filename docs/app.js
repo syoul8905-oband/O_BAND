@@ -2040,12 +2040,15 @@ async function loadNotices() {
     if (!data.success) throw new Error(data.message);
 
     const notices = data.notices || [];
+    window._cachedNotices = notices;
     if (notices.length === 0) {
       container.innerHTML = '<div class="empty-state"><div class="empty-icon">📢</div><div class="empty-text">등록된 공지사항이 없습니다.</div></div>';
       return;
     }
 
-    container.innerHTML = notices.map(n => `
+    container.innerHTML = notices.map(n => {
+      const canManage = canManageNotice(n);
+      return `
       <div class="notice-card ${n.is_pinned ? 'pinned' : ''}">
         <div class="notice-header">
           <span class="notice-badge ${n.is_pinned ? 'pinned-badge' : 'cat-' + n.category}">
@@ -2057,39 +2060,104 @@ async function loadNotices() {
         <div class="notice-content">${escapeHtml(n.content)}</div>
         <div class="notice-footer">
           <span class="notice-author">작성자: ${escapeHtml(n.author)}</span>
-          <button class="notice-delete-btn" onclick="deleteNotice(${n.id})">삭제</button>
+          ${canManage ? `
+            <div style="display:flex; gap:6px; align-items:center;">
+              <button type="button" class="btn-edit-res" style="padding:4px 10px; font-size:11.5px;" onclick="openEditNoticeModal(${n.id})">✏️ 수정</button>
+              <button type="button" class="notice-delete-btn" onclick="deleteNotice(${n.id})">삭제</button>
+            </div>
+          ` : ''}
         </div>
       </div>
-    `).join('');
+    `;
+    }).join('');
   } catch (err) {
     console.error('공지 로드 실패:', err);
   }
 }
 
+function canManageNotice(n) {
+  if (!currentUser || !n) return false;
+  if (currentUser.role === 'admin' || currentUser.role === 'staff') return true;
+  if (n.created_by && currentUser.username) {
+    return String(n.created_by).trim().toLowerCase() === String(currentUser.username).trim().toLowerCase();
+  }
+  return false;
+}
+
 function openNoticeModal() {
+  const editIdEl = document.getElementById('editNoticeId');
+  const titleEl = document.getElementById('noticeModalTitle');
+  const submitBtn = document.getElementById('btnSubmitNotice');
+  if (editIdEl) editIdEl.value = '';
+  if (titleEl) titleEl.textContent = '📢 새 공지사항 등록';
+  if (submitBtn) submitBtn.textContent = '공지 등록하기';
+
+  document.getElementById('noticeCategory').value = '필독';
   document.getElementById('noticeTitle').value = '';
   document.getElementById('noticeContent').value = '';
-  document.getElementById('noticeAuthor').value = '';
-  document.getElementById('noticePin').value = '';
+  document.getElementById('noticeAuthor').value = (currentUser && (currentUser.display_name || currentUser.username)) || '';
+  const pinEl = document.getElementById('noticePin');
+  if (pinEl) pinEl.value = '';
   document.getElementById('noticeIsPinned').checked = false;
+  openModal('noticeModal');
+}
+
+function openEditNoticeModal(id) {
+  const list = window._cachedNotices || [];
+  const n = list.find(item => Number(item.id) === Number(id));
+  if (!n) {
+    alert('수정할 공지사항을 찾을 수 없습니다.');
+    return;
+  }
+  if (!canManageNotice(n)) {
+    alert('본인이 작성한 공지사항만 수정할 수 있습니다. (관리자·운영진 제외)');
+    return;
+  }
+
+  const editIdEl = document.getElementById('editNoticeId');
+  const titleEl = document.getElementById('noticeModalTitle');
+  const submitBtn = document.getElementById('btnSubmitNotice');
+  if (editIdEl) editIdEl.value = String(n.id);
+  if (titleEl) titleEl.textContent = '✏️ 공지사항 수정';
+  if (submitBtn) submitBtn.textContent = '✏️ 수정 완료하기';
+
+  const catEl = document.getElementById('noticeCategory');
+  if (catEl) {
+    catEl.value = n.category || '일반';
+    if (!catEl.value) catEl.value = '일반';
+  }
+  document.getElementById('noticeTitle').value = n.title || '';
+  document.getElementById('noticeContent').value = n.content || '';
+  document.getElementById('noticeAuthor').value = n.author || '';
+  const pinEl = document.getElementById('noticePin');
+  if (pinEl) pinEl.value = '';
+  document.getElementById('noticeIsPinned').checked = Boolean(n.is_pinned);
   openModal('noticeModal');
 }
 
 async function submitNotice(e) {
   e.preventDefault();
+  const editIdEl = document.getElementById('editNoticeId');
+  const editId = editIdEl ? editIdEl.value.trim() : '';
+  const isEditMode = Boolean(editId);
+
   const body = {
     title: document.getElementById('noticeTitle').value.trim(),
     content: document.getElementById('noticeContent').value.trim(),
     author: document.getElementById('noticeAuthor').value.trim(),
     category: document.getElementById('noticeCategory').value,
     is_pinned: document.getElementById('noticeIsPinned').checked ? 1 : 0,
-    pin: document.getElementById('noticePin').value.trim()
+    pin: (document.getElementById('noticePin')?.value || '').trim()
   };
 
   try {
     let result;
     if (window.ObandDB) {
-      result = await window.ObandDB.saveNotice(body);
+      if (isEditMode) {
+        result = await window.ObandDB.updateNotice(Number(editId), body);
+      } else {
+        result = await window.ObandDB.saveNotice(body);
+      }
     } else {
       const res = await fetch(`${API_BASE}/api/notices`, {
         method: 'POST',
@@ -2099,35 +2167,29 @@ async function submitNotice(e) {
       result = await res.json();
     }
     if (!result.success) {
-      alert(result.message || '등록 실패');
+      alert(result.message || (isEditMode ? '수정 실패' : '등록 실패'));
       return;
     }
-    alert('📢 공지사항이 등록되었습니다!');
+    showToast(isEditMode ? '✏️ 공지사항이 수정되었습니다!' : '📢 공지사항이 등록되었습니다!');
     closeModal('noticeModal');
-    loadNotices();
+    await loadNotices();
   } catch (err) {
     alert(`오류: ${err.message}`);
   }
 }
 
 async function deleteNotice(id) {
-  let pin = '';
-  if (isAdmin) {
-    if (!confirm('관리자 권한으로 이 공지사항을 삭제하시겠습니까?')) return;
-  } else {
-    pin = prompt('공지 작성 시 입력했던 4자리 비밀번호(PIN)를 입력하세요:');
-    if (!pin) return;
-  }
+  if (!confirm('이 공지사항을 삭제하시겠습니까?')) return;
 
   try {
     let result;
     if (window.ObandDB) {
-      result = await window.ObandDB.deleteNotice(id, pin, isAdmin);
+      result = await window.ObandDB.deleteNotice(id, '', isAdmin);
     } else {
       const res = await fetch(`${API_BASE}/api/notices/delete`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: id, pin: pin })
+        body: JSON.stringify({ id: id })
       });
       result = await res.json();
     }
@@ -2135,8 +2197,8 @@ async function deleteNotice(id) {
       alert(result.message || '삭제 실패');
       return;
     }
-    alert(result.message);
-    loadNotices();
+    showToast('🗑️ 공지사항이 삭제되었습니다.');
+    await loadNotices();
   } catch (err) {
     alert(`오류: ${err.message}`);
   }

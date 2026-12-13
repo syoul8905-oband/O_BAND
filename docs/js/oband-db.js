@@ -1034,6 +1034,7 @@
         author: r.customer_name || '관리자',
         category: r.category || '일반',
         is_pinned: Number(r.stop_order || 0),
+        created_by: r.call_status || '',
         created_at: r.memo_special || r.created_at
       }));
       return { success: true, notices };
@@ -1041,12 +1042,14 @@
 
     // 8. 공지사항 등록
     async saveNotice(data) {
+      const sessionUser = getSessionUser();
       await insertRow({
         source_sheet: 'OBAND_NOTICE',
         driver_name: data.title,
-        customer_name: data.author || '관리자',
+        customer_name: data.author || (sessionUser && (sessionUser.display_name || sessionUser.username)) || '관리자',
         category: data.category || '일반',
-        contact: data.pin || '1234',
+        contact: data.pin || '0000',
+        call_status: sessionUser && sessionUser.username ? String(sessionUser.username).trim().toLowerCase() : '',
         stop_order: data.is_pinned ? 1 : 0,
         memo_full: data.content,
         memo_special: getTodayString(),
@@ -1056,20 +1059,64 @@
       return { success: true, message: '공지사항이 등록되었습니다.' };
     },
 
-    // 9. 공지사항 삭제
-    async deleteNotice(id, pin, isAdminBypass = false) {
+    // 8-b. 공지사항 수정 (작성자 본인 또는 관리자·운영진)
+    async updateNotice(id, data) {
+      const noticeId = Number(id);
+      const sessionUser = getSessionUser();
+      const canManageAll = isAdminOrStaffSession();
+
+      const existing = await getRowById(noticeId, 'OBAND_NOTICE');
+      if (!existing) {
+        return { success: false, message: '수정할 공지사항을 찾을 수 없습니다.' };
+      }
+
+      const isOwnerByAccount = Boolean(
+        sessionUser &&
+        existing.call_status &&
+        String(existing.call_status).trim().toLowerCase() === String(sessionUser.username || '').trim().toLowerCase()
+      );
+      const isOwnerByPin = Boolean(data.pin && existing.contact && String(existing.contact) === String(data.pin).trim());
+
+      if (!canManageAll && !isOwnerByAccount && !isOwnerByPin) {
+        return { success: false, status: 403, message: '본인이 작성한 공지사항만 수정할 수 있습니다. (관리자·운영진 제외)' };
+      }
+
+      const updatePayload = {
+        driver_name: String(data.title || '').trim(),
+        memo_full: String(data.content || '').trim(),
+        customer_name: String(data.author || existing.customer_name || '관리자').trim(),
+        category: data.category || existing.category || '일반',
+        stop_order: data.is_pinned ? 1 : 0
+      };
+      if (!updatePayload.driver_name || !updatePayload.memo_full) {
+        return { success: false, message: '공지 제목과 내용을 모두 입력해 주세요.' };
+      }
+
+      await colRef().doc(String(noticeId)).update(updatePayload);
+      publishSyncEvent('notice', { action: 'update' });
+      return { success: true, message: '공지사항이 수정되었습니다.' };
+    },
+
+    // 9. 공지사항 삭제 (작성자 본인 또는 관리자·운영진)
+    async deleteNotice(id, pin = '', isAdminBypass = false) {
       const noticeId = Number(id);
       const inputPin = String(pin || '').trim();
-      const isAdminReq = Boolean(isAdminBypass || isAdminSession());
+      const sessionUser = getSessionUser();
+      const canManageAll = Boolean(isAdminBypass || isAdminOrStaffSession());
 
       const existing = await getRowById(noticeId, 'OBAND_NOTICE');
       if (!existing) {
         return { success: false, message: '삭제할 공지사항을 찾을 수 없습니다.' };
       }
-      const isOwner = (String(existing.contact) === inputPin);
+      const isOwnerByAccount = Boolean(
+        sessionUser &&
+        existing.call_status &&
+        String(existing.call_status).trim().toLowerCase() === String(sessionUser.username || '').trim().toLowerCase()
+      );
+      const isOwnerByPin = Boolean(inputPin && existing.contact && String(existing.contact) === inputPin);
 
-      if (!isOwner && !isAdminReq) {
-        return { success: false, message: '비밀번호(PIN)가 일치하지 않습니다.' };
+      if (!canManageAll && !isOwnerByAccount && !isOwnerByPin) {
+        return { success: false, message: '본인이 작성한 공지사항만 삭제할 수 있습니다. (관리자·운영진 제외)' };
       }
 
       await colRef().doc(String(noticeId)).delete();
