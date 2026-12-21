@@ -2492,6 +2492,7 @@ function renderCurrentTeamSetlist() {
   if (!unlocked) {
     if (toolbar) toolbar.style.display = 'none';
     if (addBtn) addBtn.style.display = 'none';
+    updateHeaderBulkClearButton(team, 0, false);
     container.innerHTML = `
       <div class="setlist-lock-box">
         <div class="setlist-lock-icon">🔒</div>
@@ -2519,6 +2520,7 @@ function renderCurrentTeamSetlist() {
   }
 
   if (songs.length === 0) {
+    updateHeaderBulkClearButton(team, 0, unlocked);
     container.innerHTML = `
       <div class="empty-state">
         <div class="empty-icon">🎵</div>
@@ -2531,7 +2533,7 @@ function renderCurrentTeamSetlist() {
   const myKey = getCurrentVoterKey();
   const maxVotes = Math.max(...songs.map(s => s.vote_count || 0));
   const playlistBarHtml = buildTeamYouTubePlaylistBar(team, songs);
-  const bulkClearHtml = buildTeamBulkClearBar(team, songs);
+  updateHeaderBulkClearButton(team, songs.length, unlocked);
 
   if (setlistViewMode === 'sheet') {
     // 한 화면 100% 핏 투표 테이블 (모바일 360px 가로 넘침 0px)
@@ -2576,7 +2578,7 @@ function renderCurrentTeamSetlist() {
       `;
     }).join('');
 
-    container.innerHTML = playlistBarHtml + bulkClearHtml + `
+    container.innerHTML = playlistBarHtml + `
       <div class="setlist-table-wrap">
         <table class="setlist-sheet-table">
           <colgroup>
@@ -2604,7 +2606,7 @@ function renderCurrentTeamSetlist() {
   }
 
   // 카드형 뷰 (모바일 360px 최적화)
-  container.innerHTML = playlistBarHtml + bulkClearHtml + songs.map(s => {
+  container.innerHTML = playlistBarHtml + songs.map(s => {
     const ytUrl = normalizeExternalUrl(s.youtube_url);
     const sheetUrl = normalizeExternalUrl(s.sheet_url);
     const votesObj = s.votes || {};
@@ -2657,17 +2659,18 @@ function canBulkManageSetlist() {
   return Boolean(currentUser && (currentUser.role === 'admin' || currentUser.role === 'staff'));
 }
 
-function buildTeamBulkClearBar(team, songs) {
-  if (!canBulkManageSetlist() || !Array.isArray(songs) || songs.length === 0) return '';
-  const roleLabel = currentUser.role === 'admin' ? '👑 관리자' : '⭐ 운영진';
-  return `
-    <div class="setlist-bulk-clear-bar">
-      <span class="setlist-bulk-clear-label">${roleLabel} 관리 · ${escapeHtml(team)} 선곡 ${songs.length}곡</span>
-      <button type="button" class="btn-bulk-clear-team" onclick="confirmClearTeamSetlists('${escapeHtml(team).replace(/'/g, "\\'")}', ${songs.length})">
-        🗑️ 팀 선곡 일괄 삭제
-      </button>
-    </div>
-  `;
+function updateHeaderBulkClearButton(team, count, unlocked) {
+  const btn = document.getElementById('btnTeamBulkClear');
+  if (!btn) return;
+  const shouldShow = canBulkManageSetlist() && Boolean(unlocked) && Number(count) > 0;
+  btn.style.display = shouldShow ? 'inline-flex' : 'none';
+}
+
+function handleHeaderBulkClear() {
+  const team = activeSetlistTeam || getSetlistTeamList()[0];
+  const songs = cachedTeamSetlists[team] || [];
+  if (songs.length === 0) return;
+  confirmClearTeamSetlists(team, songs.length);
 }
 
 async function confirmClearTeamSetlists(team, count) {

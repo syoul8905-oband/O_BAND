@@ -183,9 +183,12 @@
 
     <!-- 3. 합주곡(팀별 선곡 & 투표) 탭 -->
     <main id="tab-setlist" class="tab-content">
-      <div class="section-header">
+      <div class="section-header setlist-section-header">
         <div class="section-title">🎵 팀별 선곡 &amp; 투표</div>
         <div class="setlist-header-btns">
+          <button type="button" class="btn-team-clear" id="btnTeamBulkClear" onclick="handleHeaderBulkClear()" title="현재 팀 선곡 일괄 삭제" style="display:none;">
+            <span>🗑️ 일괄삭제</span>
+          </button>
           <button type="button" class="btn-team-pin" id="btnTeamPinLock" onclick="openTeamPinModal()" title="팀 PIN 잠금 설정">
             <span id="teamPinBtnIcon">🔓</span>
             <span id="teamPinBtnLabel">PIN</span>
