@@ -2278,7 +2278,7 @@ function markTeamUnlockedInSession(team) {
 
 function isTeamUnlocked(team) {
   if (!cachedTeamLocks[team]) return true;
-  if (isAdmin) return true;
+  if (canBulkManageSetlist()) return true;
   const map = getUnlockedTeamsMap();
   return Boolean(map[team]);
 }
@@ -2767,10 +2767,10 @@ function openTeamPinModal() {
       ? `현재 <strong>${escapeHtml(team)}</strong>은 <strong>PIN 잠금이 설정</strong>되어 있습니다.<br>새 PIN으로 변경하거나 잠금을 해제할 수 있습니다.`
       : `현재 <strong>${escapeHtml(team)}</strong>은 잠금이 없습니다.<br>4자리 숫자 PIN을 설정하면 PIN을 아는 팀원만 선곡·투표에 접근할 수 있습니다.`;
   }
-  if (curGroup) curGroup.style.display = (isLocked && !isAdmin) ? 'block' : 'none';
+  if (curGroup) curGroup.style.display = (isLocked && !canBulkManageSetlist()) ? 'block' : 'none';
   if (curInput) {
     curInput.value = '';
-    curInput.required = (isLocked && !isAdmin);
+    curInput.required = (isLocked && !canBulkManageSetlist());
   }
   if (newInput) newInput.value = '';
   if (removeBtn) removeBtn.style.display = isLocked ? 'block' : 'none';

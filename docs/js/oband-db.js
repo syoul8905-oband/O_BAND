@@ -1348,7 +1348,7 @@
       const docRef = metaRef('team_pins');
       const snap = await docRef.get();
       const data = snap.exists ? (snap.data() || {}) : {};
-      if (data[cleanTeam] && !isAdminSession()) {
+      if (data[cleanTeam] && !isAdminOrStaffSession()) {
         const curHash = hashPassword('TEAM_PIN:' + cleanTeam + ':' + String(currentPin || '').trim());
         if (data[cleanTeam] !== curHash) {
           return { success: false, message: '기존 PIN 번호가 일치하지 않습니다.' };
@@ -1369,7 +1369,7 @@
       if (!data[cleanTeam]) {
         return { success: true, message: '이미 잠금이 해제된 팀입니다.' };
       }
-      if (!isAdminSession()) {
+      if (!isAdminOrStaffSession()) {
         const curHash = hashPassword('TEAM_PIN:' + cleanTeam + ':' + String(currentPin || '').trim());
         if (data[cleanTeam] !== curHash) {
           return { success: false, message: '기존 PIN 번호가 일치하지 않습니다.' };
