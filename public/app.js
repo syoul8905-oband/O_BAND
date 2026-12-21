@@ -2531,6 +2531,7 @@ function renderCurrentTeamSetlist() {
   const myKey = getCurrentVoterKey();
   const maxVotes = Math.max(...songs.map(s => s.vote_count || 0));
   const playlistBarHtml = buildTeamYouTubePlaylistBar(team, songs);
+  const bulkClearHtml = buildTeamBulkClearBar(team, songs);
 
   if (setlistViewMode === 'sheet') {
     // 시트형 투표 현황표 (첨부 스크린샷 구조 반영)
@@ -2577,7 +2578,7 @@ function renderCurrentTeamSetlist() {
       `;
     }).join('');
 
-    container.innerHTML = playlistBarHtml + `
+    container.innerHTML = playlistBarHtml + bulkClearHtml + `
       <div class="setlist-table-wrap">
         <table class="setlist-sheet-table">
           <thead>
@@ -2603,7 +2604,7 @@ function renderCurrentTeamSetlist() {
   }
 
   // 카드형 뷰 (모바일 360px 최적화)
-  container.innerHTML = playlistBarHtml + songs.map(s => {
+  container.innerHTML = playlistBarHtml + bulkClearHtml + songs.map(s => {
     const ytUrl = normalizeExternalUrl(s.youtube_url);
     const sheetUrl = normalizeExternalUrl(s.sheet_url);
     const votesObj = s.votes || {};
@@ -2611,7 +2612,7 @@ function renderCurrentTeamSetlist() {
     const voteEntries = Object.entries(votesObj).filter(([, v]) => Boolean(v));
     const total = voteEntries.length;
     const isTop = maxVotes > 0 && total === maxVotes;
-    const canDelete = isAdmin || (currentUser && s.nominator_username && s.nominator_username.toLowerCase() === String(currentUser.username || '').toLowerCase());
+    const canDelete = canBulkManageSetlist() || (currentUser && s.nominator_username && s.nominator_username.toLowerCase() === String(currentUser.username || '').toLowerCase());
 
     const voterChipsHtml = voteEntries.length > 0
       ? voteEntries.map(([k, v]) => `<span class="voter-chip ${k === myKey ? 'is-me' : ''}">${escapeHtml((v && v.name) ? v.name : k)} · 1</span>`).join('')
@@ -2650,6 +2651,46 @@ function renderCurrentTeamSetlist() {
       </div>
     `;
   }).join('');
+}
+
+function canBulkManageSetlist() {
+  return Boolean(currentUser && (currentUser.role === 'admin' || currentUser.role === 'staff'));
+}
+
+function buildTeamBulkClearBar(team, songs) {
+  if (!canBulkManageSetlist() || !Array.isArray(songs) || songs.length === 0) return '';
+  const roleLabel = currentUser.role === 'admin' ? '👑 관리자' : '⭐ 운영진';
+  return `
+    <div class="setlist-bulk-clear-bar">
+      <span class="setlist-bulk-clear-label">${roleLabel} 관리 · ${escapeHtml(team)} 선곡 ${songs.length}곡</span>
+      <button type="button" class="btn-bulk-clear-team" onclick="confirmClearTeamSetlists('${escapeHtml(team).replace(/'/g, "\\'")}', ${songs.length})">
+        🗑️ 팀 선곡 일괄 삭제
+      </button>
+    </div>
+  `;
+}
+
+async function confirmClearTeamSetlists(team, count) {
+  if (!canBulkManageSetlist() || !window.ObandDB || !window.ObandDB.clearTeamSetlists) return;
+  const ok = confirm(
+    `[${team}] 등록된 선곡 ${count}곡을 모두 일괄 삭제하시겠습니까?\n\n⚠️ 삭제된 선곡과 투표 내역은 복구할 수 없습니다.\n(다른 팀의 선곡은 영향받지 않습니다.)`
+  );
+  if (!ok) return;
+
+  try {
+    const res = await window.ObandDB.clearTeamSetlists(team);
+    if (!res || !res.success) {
+      alert((res && res.message) || '일괄 삭제 실패');
+      return;
+    }
+    cachedTeamSetlists[team] = [];
+    setlistDirtyTeams.delete(team);
+    renderSetlistTeamTabs();
+    renderCurrentTeamSetlist();
+    showToast(`🗑️ ${res.message}`);
+  } catch (err) {
+    alert(`일괄 삭제 오류: ${err.message}`);
+  }
 }
 
 async function toggleVoteSetlist(songId) {

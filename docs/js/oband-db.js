@@ -1247,7 +1247,7 @@
       return result;
     },
 
-    // 12. 합주곡 삭제 (관리자 또는 선곡자 본인)
+    // 12. 합주곡 삭제 (관리자·운영진 또는 선곡자 본인)
     async deleteSetlist(id) {
       const sessionUser = getSessionUser();
       const existing = await getRowById(id, 'OBAND_SETLIST');
@@ -1259,12 +1259,45 @@
         existing.call_status &&
         String(existing.call_status).toLowerCase() === String(sessionUser.username || '').toLowerCase()
       );
-      if (!isAdminSession() && !isOwner) {
-        return { success: false, message: '선곡자 본인 또는 관리자만 삭제할 수 있습니다.' };
+      if (!isAdminOrStaffSession() && !isOwner) {
+        return { success: false, message: '선곡자 본인 또는 관리자·운영진만 삭제할 수 있습니다.' };
       }
       await colRef().doc(String(Number(id))).delete();
       publishSyncEvent('setlist', { action: 'delete', team: existing.category || '1팀' });
       return { success: true, message: '선곡이 삭제되었습니다.' };
+    },
+
+    // 12-a. 팀별 선곡 리스트 일괄 삭제 (관리자·운영진 전용)
+    async clearTeamSetlists(team) {
+      if (!isAdminOrStaffSession()) {
+        return { success: false, status: 403, message: '관리자 또는 운영진만 팀 선곡을 일괄 삭제할 수 있습니다.' };
+      }
+      const cleanTeam = String(team || '').trim();
+      if (!cleanTeam) {
+        return { success: false, message: '팀 정보가 올바르지 않습니다.' };
+      }
+
+      const snap = await colRef().where('category', '==', cleanTeam).get();
+      const targetDocs = snap.docs.filter(d => (d.data() || {}).source_sheet === 'OBAND_SETLIST');
+      if (targetDocs.length === 0) {
+        return { success: true, deleted_count: 0, message: `[${cleanTeam}] 삭제할 선곡이 없습니다.` };
+      }
+
+      const firestore = getDb();
+      // Firestore writeBatch 최대 500건 제한 안전 분할 처리
+      for (let i = 0; i < targetDocs.length; i += 450) {
+        const chunk = targetDocs.slice(i, i + 450);
+        const batch = firestore.batch();
+        chunk.forEach(docSnap => batch.delete(docSnap.ref));
+        await batch.commit();
+      }
+
+      publishSyncEvent('setlist', { action: 'clear', team: cleanTeam });
+      return {
+        success: true,
+        deleted_count: targetDocs.length,
+        message: `[${cleanTeam}] 선곡 ${targetDocs.length}곡이 일괄 삭제되었습니다.`
+      };
     },
 
     // 12-b. 팀별 PIN 잠금 상태 조회 (해시 미노출, 잠금 여부 boolean만 반환)
