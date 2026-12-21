@@ -2295,6 +2295,55 @@ function normalizeExternalUrl(url) {
   return 'https://' + u;
 }
 
+function extractYouTubeVideoId(rawUrl) {
+  const urlStr = normalizeExternalUrl(rawUrl);
+  if (!urlStr) return '';
+  try {
+    const parsed = new URL(urlStr);
+    const host = parsed.hostname.replace(/^www\./i, '').toLowerCase();
+    if (host === 'youtu.be') {
+      const seg = parsed.pathname.split('/').filter(Boolean)[0] || '';
+      return /^[A-Za-z0-9_-]{11}$/.test(seg) ? seg : '';
+    }
+    if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'music.youtube.com') {
+      const v = parsed.searchParams.get('v') || '';
+      if (/^[A-Za-z0-9_-]{11}$/.test(v)) return v;
+      const parts = parsed.pathname.split('/').filter(Boolean);
+      if (parts.length >= 2 && ['shorts', 'embed', 'live', 'v'].includes(parts[0])) {
+        return /^[A-Za-z0-9_-]{11}$/.test(parts[1]) ? parts[1] : '';
+      }
+    }
+  } catch (e) {}
+  return '';
+}
+
+function buildTeamYouTubePlaylistBar(team, songs) {
+  const ids = [];
+  const seen = new Set();
+  (songs || []).forEach(s => {
+    const vid = extractYouTubeVideoId(s.youtube_url);
+    if (vid && !seen.has(vid)) {
+      seen.add(vid);
+      ids.push(vid);
+    }
+  });
+  if (ids.length === 0) return '';
+  const limitedIds = ids.slice(0, 50);
+  const playlistUrl = `https://www.youtube.com/watch_videos?video_ids=${limitedIds.join(',')}`;
+  const orderLabel = setlistSortMode === 'votes' ? '득표순' : '등록순';
+  return `
+    <div class="setlist-playlist-bar">
+      <div class="setlist-playlist-info">
+        <div class="setlist-playlist-title">▶ ${escapeHtml(team)} 유튜브 플레이리스트 (${limitedIds.length}곡)</div>
+        <div class="setlist-playlist-sub">현재 ${orderLabel}대로 유튜브에서 연속 재생</div>
+      </div>
+      <a href="${escapeHtml(playlistUrl)}" target="_blank" rel="noopener noreferrer" class="btn-yt-playlist">
+        <span>▶ 전곡 재생</span>
+      </a>
+    </div>
+  `;
+}
+
 async function loadTeamPinStatusOnly() {
   if (!window.ObandDB || !window.ObandDB.getTeamPinStatus) return;
   try {
@@ -2453,6 +2502,7 @@ function renderCurrentTeamSetlist() {
 
   const myKey = getCurrentVoterKey();
   const maxVotes = Math.max(...songs.map(s => s.vote_count || 0));
+  const playlistBarHtml = buildTeamYouTubePlaylistBar(team, songs);
 
   if (setlistViewMode === 'sheet') {
     // 시트형 투표 현황표 (첨부 스크린샷 구조 반영)
@@ -2499,7 +2549,7 @@ function renderCurrentTeamSetlist() {
       `;
     }).join('');
 
-    container.innerHTML = `
+    container.innerHTML = playlistBarHtml + `
       <div class="setlist-table-wrap">
         <table class="setlist-sheet-table">
           <thead>
@@ -2525,7 +2575,7 @@ function renderCurrentTeamSetlist() {
   }
 
   // 카드형 뷰 (모바일 360px 최적화)
-  container.innerHTML = songs.map(s => {
+  container.innerHTML = playlistBarHtml + songs.map(s => {
     const ytUrl = normalizeExternalUrl(s.youtube_url);
     const sheetUrl = normalizeExternalUrl(s.sheet_url);
     const votesObj = s.votes || {};
