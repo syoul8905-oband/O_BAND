@@ -2534,46 +2534,44 @@ function renderCurrentTeamSetlist() {
   const bulkClearHtml = buildTeamBulkClearBar(team, songs);
 
   if (setlistViewMode === 'sheet') {
-    // 시트형 투표 현황표 (첨부 스크린샷 구조 반영)
-    const voterMap = new Map();
-    if (currentUser && currentUser.username) {
-      voterMap.set(myKey, currentUser.display_name || currentUser.username);
-    }
-    songs.forEach(s => {
-      Object.entries(s.votes || {}).forEach(([k, v]) => {
-        if (v && !voterMap.has(k)) {
-          voterMap.set(k, (v && v.name) ? v.name : k);
-        }
-      });
-    });
-    const voterCols = Array.from(voterMap.entries());
-
-    const headVoters = voterCols.map(([k, name]) =>
-      `<th class="col-vote-head">${escapeHtml(name)}${k === myKey ? ' (나)' : ''}</th>`
-    ).join('');
-
+    // 한 화면 100% 핏 투표 테이블 (모바일 360px 가로 넘침 0px)
     const rowsHtml = songs.map(s => {
       const ytUrl = normalizeExternalUrl(s.youtube_url);
       const sheetUrl = normalizeExternalUrl(s.sheet_url);
       const votesObj = s.votes || {};
-      const total = s.vote_count || 0;
-      const voterCells = voterCols.map(([k]) => {
-        const hasVoted = Boolean(votesObj[k]);
-        if (k === myKey) {
-          return `<td><button type="button" class="btn-sheet-vote-cell ${hasVoted ? 'voted' : ''}" onclick="toggleVoteSetlist(${s.id})" title="클릭해서 투표 토글">${hasVoted ? '1' : '+'}</button></td>`;
-        }
-        return `<td style="font-weight:800; color:${hasVoted ? '#fca5a5' : 'var(--text-dim)'};">${hasVoted ? '1' : ''}</td>`;
-      }).join('');
+      const votedByMe = Boolean(myKey && votesObj[myKey]);
+      const voteEntries = Object.entries(votesObj).filter(([, v]) => Boolean(v));
+      const total = voteEntries.length;
+      const voterNames = voteEntries.map(([k, v]) => (v && v.name) ? v.name : k);
+      const voterSummary = voterNames.length > 0
+        ? (voterNames.length <= 2 ? voterNames.join(', ') : `${voterNames[0]} 외 ${voterNames.length - 1}`)
+        : '';
+
+      const sheetHtml = sheetUrl
+        ? `<a href="${escapeHtml(sheetUrl)}" target="_blank" rel="noopener noreferrer" class="sheet-score-link">악보</a>`
+        : (s.sheet_status === '있음'
+          ? '<span class="sheet-score-link" style="text-decoration:none;">악보O</span>'
+          : '<span class="sheet-score-none">악보X</span>');
 
       return `
         <tr>
-          <td class="cell-left" style="font-weight:700;">${escapeHtml(s.artist)}</td>
-          <td class="cell-left" style="font-weight:800; color:var(--text-main);">${escapeHtml(s.title)}</td>
-          <td>${ytUrl ? `<a href="${escapeHtml(ytUrl)}" target="_blank" rel="noopener noreferrer" class="btn-youtube-direct" style="padding:4px 8px; font-size:11px;">▶ 유튜브</a>` : '<span style="color:var(--text-dim);">-</span>'}</td>
-          <td>${escapeHtml(s.nominator || '-')}</td>
-          <td>${sheetUrl ? `<a href="${escapeHtml(sheetUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent-cyan); font-weight:700;">${escapeHtml(s.sheet_status || '있음')}</a>` : escapeHtml(s.sheet_status || '없음')}</td>
-          ${voterCells}
-          <td class="cell-total">${total}</td>
+          <td class="cell-song">
+            <div class="sheet-song-title">${escapeHtml(s.title)}</div>
+            <div class="sheet-song-sub">${escapeHtml(s.artist)} · ${escapeHtml(s.nominator || '-')}</div>
+          </td>
+          <td>
+            <div class="sheet-link-stack">
+              ${ytUrl ? `<a href="${escapeHtml(ytUrl)}" target="_blank" rel="noopener noreferrer" class="btn-sheet-yt">▶ 영상</a>` : '<span class="sheet-score-none">-</span>'}
+              ${sheetHtml}
+            </div>
+          </td>
+          <td>
+            <button type="button" class="btn-sheet-vote-cell ${votedByMe ? 'voted' : ''}" onclick="toggleVoteSetlist(${s.id})" title="클릭해서 투표 토글">${votedByMe ? '1' : '+'}</button>
+          </td>
+          <td class="cell-total">
+            <div>${total}</div>
+            ${voterSummary ? `<div class="sheet-voters-mini">${escapeHtml(voterSummary)}</div>` : ''}
+          </td>
         </tr>
       `;
     }).join('');
@@ -2581,18 +2579,20 @@ function renderCurrentTeamSetlist() {
     container.innerHTML = playlistBarHtml + bulkClearHtml + `
       <div class="setlist-table-wrap">
         <table class="setlist-sheet-table">
+          <colgroup>
+            <col style="width: 47%;">
+            <col style="width: 20%;">
+            <col style="width: 16%;">
+            <col style="width: 17%;">
+          </colgroup>
           <thead>
             <tr class="sheet-banner-row">
-              <th colspan="5" style="background:rgba(255,255,255,0.03); color:var(--text-sub); font-size:11px;">🎸 ${escapeHtml(team)} 선곡 리스트</th>
-              <th colspan="${voterCols.length + 1}" class="vote-guide-banner">투표할 곡의 본인 칸을 눌러 1을 입력해주세요</th>
+              <th colspan="4" class="vote-guide-banner">🎸 ${escapeHtml(team)} 선곡 투표 — 원하는 곡에 + 를 눌러 1표를 주세요</th>
             </tr>
             <tr>
-              <th class="col-info">뮤지션 이름</th>
-              <th class="col-info">곡명</th>
-              <th class="col-info">유튜브 링크</th>
-              <th class="col-info">선곡자</th>
-              <th class="col-info">악보 유무</th>
-              ${headVoters}
+              <th class="col-info">곡명 · 뮤지션 · 선곡</th>
+              <th class="col-info">영상/악보</th>
+              <th class="col-vote-head">내 투표</th>
               <th class="col-total-head">합계</th>
             </tr>
           </thead>

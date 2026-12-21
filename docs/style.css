@@ -3149,42 +3149,51 @@ body {
   text-decoration: none;
 }
 
-/* 시트형 투표 현황표 (첨부 스크린샷 레이아웃 반영, 내부 스크롤로 360px overflow-x 방어) */
+/* 한 화면 100% 핏 투표 테이블 (360px 모바일 가로 넘침 0px) */
 .setlist-table-wrap {
   width: 100%;
-  overflow-x: auto;
+  overflow: hidden;
   border-radius: 12px;
   border: 1px solid var(--border-light);
   background: var(--bg-card);
-  -webkit-overflow-scrolling: touch;
 }
 
 .setlist-sheet-table {
   width: 100%;
-  min-width: 560px;
+  table-layout: fixed;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: 11.5px;
   text-align: center;
 }
 
 .setlist-sheet-table th,
 .setlist-sheet-table td {
-  padding: 8px 7px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  padding: 7px 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  border-right: 1px solid rgba(255, 255, 255, 0.06);
   vertical-align: middle;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.setlist-sheet-table th:last-child,
+.setlist-sheet-table td:last-child {
+  border-right: none;
 }
 
 .setlist-sheet-table thead tr.sheet-banner-row th.vote-guide-banner {
-  background: rgba(239, 68, 68, 0.22);
+  background: rgba(239, 68, 68, 0.18);
   color: #fecaca;
   font-weight: 800;
-  font-size: 11.5px;
+  font-size: 11px;
+  padding: 6px 8px;
 }
 
 .setlist-sheet-table thead th.col-info {
-  background: rgba(254, 240, 138, 0.16);
+  background: rgba(254, 240, 138, 0.14);
   color: #fef08a;
   font-weight: 800;
+  font-size: 11px;
   white-space: nowrap;
 }
 
@@ -3192,6 +3201,7 @@ body {
   background: #dc2626;
   color: #fff;
   font-weight: 800;
+  font-size: 11px;
   white-space: nowrap;
 }
 
@@ -3199,27 +3209,86 @@ body {
   background: #b91c1c;
   color: #fff;
   font-weight: 900;
+  font-size: 11px;
   white-space: nowrap;
 }
 
-.setlist-sheet-table td.cell-left {
+.setlist-sheet-table td.cell-song {
   text-align: left;
+  padding: 7px 6px;
+}
+
+.sheet-song-title {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--text-main);
+  line-height: 1.25;
+}
+
+.sheet-song-sub {
+  font-size: 10.5px;
+  color: var(--text-sub);
+  margin-top: 2px;
+  line-height: 1.25;
+}
+
+.sheet-link-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+
+.btn-sheet-yt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: rgba(239, 68, 68, 0.2);
+  border: 1px solid rgba(239, 68, 68, 0.5);
+  color: #fca5a5;
+  font-size: 10.5px;
+  font-weight: 800;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.sheet-score-link {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--accent-cyan);
+  text-decoration: underline;
+  white-space: nowrap;
+}
+
+.sheet-score-none {
+  font-size: 10px;
+  color: var(--text-dim);
 }
 
 .setlist-sheet-table td.cell-total {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 900;
   color: #fde047;
   background: rgba(250, 204, 21, 0.08);
 }
 
+.sheet-voters-mini {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--text-sub);
+  margin-top: 2px;
+  line-height: 1.15;
+}
+
 .btn-sheet-vote-cell {
   width: 34px;
   height: 28px;
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  background: rgba(255, 255, 255, 0.05);
-  color: var(--text-dim);
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-sub);
   font-weight: 900;
   font-size: 13px;
   cursor: pointer;
