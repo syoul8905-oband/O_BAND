@@ -165,6 +165,9 @@ function logoutAuthSession() {
   lastMonthSyncAt = 0;
 
   sessionStorage.removeItem('oppaen_auth_user');
+  sessionStorage.removeItem('oband_unlocked_teams');
+  cachedTeamSetlists = {};
+  teamLocksLoaded = false;
   currentUser = null;
   isAdmin = false;
   appInitialized = false;
@@ -964,7 +967,7 @@ function renderDayTimeline(dateStr) {
             <button type="button" class="btn-edit-res" onclick="openEditBookingModal(${r.id})">
               ✏️ 수정
             </button>
-            <button class="${isAdmin ? 'btn-force-cancel' : 'btn-cancel-res'}" onclick="openCancelModal(${r.id}, '${r.start_time}~${r.end_time}', '${escapeHtml(r.member_name)}')">
+            <button class="${isAdmin ? 'btn-force-cancel' : 'btn-cancel-res'}" onclick="openCancelModal(${r.id}, '${r.start_time}~${r.end_time}', '${escapeJsArg(r.member_name)}')">
               ${isAdmin ? '👑 취소' : (currentUser && currentUser.role === 'staff' ? '⭐ 취소' : '취소')}
             </button>
           ` : ''}
@@ -1605,9 +1608,9 @@ function renderAdminAccounts(users) {
           <div class="admin-account-sub">${u.created_at ? '가입일: ' + escapeHtml(u.created_at) : '가입일 미등록'}</div>
         </div>
         <div class="admin-account-actions">
-          <button type="button" class="btn-acct-edit" onclick="openEditAccountModal(${u.id}, '${escapeHtml(u.username)}', '${u.role}')">✏️ 수정</button>
-          <button type="button" class="btn-acct-pw" onclick="resetAccountPassword(${u.id}, '${escapeHtml(u.username)}')">🔑 비번</button>
-          ${!isSelf ? `<button type="button" class="btn-acct-del" onclick="deleteAccount(${u.id}, '${escapeHtml(u.username)}')">🗑️ 삭제</button>` : ''}
+          <button type="button" class="btn-acct-edit" onclick="openEditAccountModal(${u.id}, '${escapeJsArg(u.username)}', '${u.role}')">✏️ 수정</button>
+          <button type="button" class="btn-acct-pw" onclick="resetAccountPassword(${u.id}, '${escapeJsArg(u.username)}')">🔑 비번</button>
+          ${!isSelf ? `<button type="button" class="btn-acct-del" onclick="deleteAccount(${u.id}, '${escapeJsArg(u.username)}')">🗑️ 삭제</button>` : ''}
         </div>
       </div>
     `;
@@ -2570,7 +2573,7 @@ function renderCurrentTeamSetlist() {
           <td>
             <button type="button" class="btn-sheet-vote-cell ${votedByMe ? 'voted' : ''}" onclick="toggleVoteSetlist(${s.id})" title="클릭해서 투표 토글">${votedByMe ? '1' : '+'}</button>
           </td>
-          <td class="cell-total">
+          <td class="cell-total" style="cursor:pointer;" onclick="showSetlistVotersToast(${s.id})" title="눌러서 투표자 전체 보기">
             <div>${total}</div>
             ${voterSummary ? `<div class="sheet-voters-mini">${escapeHtml(voterSummary)}</div>` : ''}
           </td>
@@ -2694,6 +2697,20 @@ async function confirmClearTeamSetlists(team, count) {
   } catch (err) {
     alert(`일괄 삭제 오류: ${err.message}`);
   }
+}
+
+function showSetlistVotersToast(songId) {
+  const team = activeSetlistTeam || getSetlistTeamList()[0];
+  const list = cachedTeamSetlists[team] || [];
+  const song = list.find(s => Number(s.id) === Number(songId));
+  if (!song) return;
+  const entries = Object.entries(song.votes || {}).filter(([, v]) => Boolean(v));
+  if (entries.length === 0) {
+    showToast(`🗳️ [${song.title}] 아직 투표한 부원이 없습니다.`);
+    return;
+  }
+  const names = entries.map(([k, v]) => (v && v.name) ? v.name : k).join(', ');
+  showToast(`🗳️ [${song.title}] 투표자 (${entries.length}명)\n${names}`);
 }
 
 async function toggleVoteSetlist(songId) {
@@ -2959,6 +2976,10 @@ function escapeHtml(str) {
     .replace(/'/g, '&#039;');
 }
 
+function escapeJsArg(str) {
+  return escapeHtml(String(str || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
+}
+
 // 14. 카카오톡 예약 내용 공유 시스템
 const MASTER_KAKAO_KEY = '9c7896446460c61031857bb22b4c3d02';
 let lastBookingInfo = null;
@@ -3206,6 +3227,10 @@ function resetSleepTimer() {
 function enterSleepMode() {
   if (!currentUser) return;
   isSleeping = true;
+  // 10분 절전 진입 시 팀 PIN 잠금 해제 기록 초기화 (깨어날 때 재잠금)
+  try {
+    sessionStorage.removeItem('oband_unlocked_teams');
+  } catch (e) {}
   if (keepAliveInterval) {
     clearInterval(keepAliveInterval);
     keepAliveInterval = null;
@@ -3213,7 +3238,10 @@ function enterSleepMode() {
   stopRealtimeSync();
   const overlay = document.getElementById('sleepModeOverlay');
   if (overlay) overlay.classList.add('active');
-  console.log('🌙 오뺀 절전 모드 가동 (트래픽 & 소켓 차단)');
+  if (document.getElementById('tab-setlist')?.classList.contains('active')) {
+    renderCurrentTeamSetlist();
+  }
+  console.log('🌙 오뺀 절전 모드 가동 (트래픽 & 소켓 차단 + 팀 PIN 재잠금)');
 }
 
 async function wakeFromSleep() {
@@ -3232,6 +3260,9 @@ async function wakeFromSleep() {
     renderCalendar();
     renderDayTimeline(selectedDate);
     syncOpenBookingModalNonDestructive();
+    if (document.getElementById('tab-setlist')?.classList.contains('active')) {
+      renderCurrentTeamSetlist();
+    }
     showToast('⚡ 절전 모드가 해제되었습니다.');
   } catch (e) {
     console.warn('Wake update failed:', e);

@@ -8,3 +8,5 @@ data/backups/
 public/e2e_verified.png
 
 AGENTS.md
+data/*.db
+data/*.db-*
