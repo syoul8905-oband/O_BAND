@@ -3281,3 +3281,29 @@ body {
 .btn-yt-playlist:active {
   transform: scale(0.97);
 }
+
+.setlist-playlist-btns {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn-yt-share {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(254, 229, 0, 0.45);
+  background: rgba(254, 229, 0, 0.14);
+  color: #fde047;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn-yt-share:active {
+  transform: scale(0.97);
+}

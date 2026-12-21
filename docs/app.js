@@ -2331,17 +2331,45 @@ function buildTeamYouTubePlaylistBar(team, songs) {
   const limitedIds = ids.slice(0, 50);
   const playlistUrl = `https://www.youtube.com/watch_videos?video_ids=${limitedIds.join(',')}`;
   const orderLabel = setlistSortMode === 'votes' ? '득표순' : '등록순';
+  window._currentTeamPlaylist = { team, count: limitedIds.length, url: playlistUrl };
   return `
     <div class="setlist-playlist-bar">
       <div class="setlist-playlist-info">
         <div class="setlist-playlist-title">▶ ${escapeHtml(team)} 유튜브 플레이리스트 (${limitedIds.length}곡)</div>
         <div class="setlist-playlist-sub">현재 ${orderLabel}대로 유튜브에서 연속 재생</div>
       </div>
-      <a href="${escapeHtml(playlistUrl)}" target="_blank" rel="noopener noreferrer" class="btn-yt-playlist">
-        <span>▶ 전곡 재생</span>
-      </a>
+      <div class="setlist-playlist-btns">
+        <button type="button" class="btn-yt-share" onclick="shareCurrentTeamPlaylist()">💬 공유</button>
+        <a href="${escapeHtml(playlistUrl)}" target="_blank" rel="noopener noreferrer" class="btn-yt-playlist">
+          <span>▶ 전곡 재생</span>
+        </a>
+      </div>
     </div>
   `;
+}
+
+function shareCurrentTeamPlaylist() {
+  const info = window._currentTeamPlaylist;
+  if (!info || !info.url) {
+    showToast('공유할 플레이리스트가 없습니다.');
+    return;
+  }
+  const shareText = `[오늘부터 밴드부 🎸 ${info.team} 선곡 플레이리스트 (${info.count}곡)]\n\n▶ 유튜브 전곡 연속 재생:\n${info.url}`;
+
+  if (navigator.share) {
+    navigator.share({
+      title: `오뺀 ${info.team} 합주곡 플레이리스트 (${info.count}곡)`,
+      text: shareText,
+      url: info.url
+    }).catch(err => {
+      if (!err || err.name !== 'AbortError') {
+        copyShareTextFallback(shareText, `📋 [${info.team}] 플레이리스트 링크가 복사되었습니다!\n카톡방에 붙여넣기하세요.`);
+      }
+    });
+    return;
+  }
+
+  copyShareTextFallback(shareText, `📋 [${info.team}] 플레이리스트 링크가 복사되었습니다!\n카톡방에 붙여넣기(Ctrl+V)하세요.`);
 }
 
 async function loadTeamPinStatusOnly() {
