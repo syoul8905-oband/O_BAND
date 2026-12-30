@@ -3090,16 +3090,16 @@ function canDirectLaunchKakaoTalkApp() {
 }
 
 function canUseKakaoSdkShareOnCurrentHost() {
-  // 카카오 디벨로퍼스 [웹 도메인] 허용 호스트만 SDK 직접 호출 (미등록 호스트 o-band.onrender.com / localhost 등에서 -401 -> 4019 페이지 이탈 원천 차단)
   const host = (window.location.hostname || '').toLowerCase();
-  return host === 'syoul8905-oband.github.io';
+  return host === 'oband-booking.web.app' || host === 'oband-booking.firebaseapp.com' || host === 'syoul8905-oband.github.io';
 }
 
 function getCanonicalShareUrl() {
-  if (window.location.hostname === 'syoul8905-oband.github.io') {
-    return window.location.origin + window.location.pathname;
+  const host = (window.location.hostname || '').toLowerCase();
+  if (host === 'oband-booking.web.app' || host === 'oband-booking.firebaseapp.com') {
+    return window.location.origin + '/';
   }
-  return 'https://syoul8905-oband.github.io/O_BAND/';
+  return 'https://oband-booking.web.app/';
 }
 
 function shareReservationKakao(info) {
